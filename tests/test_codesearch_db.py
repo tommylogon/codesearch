@@ -5,6 +5,8 @@ which exercises the real fusion code with controlled similarity.
 
 Run: python -m pytest tests/test_codesearch_db.py
 """
+import asyncio
+import inspect
 import json
 import sys
 from pathlib import Path
@@ -16,6 +18,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 
 from codesearch import config, db, embedder, graph, indexer      # noqa: E402
 from codesearch.search import Searcher, fts_expression, query_tokens   # noqa: E402
+
+
+def _call_mcp(tool, *args, **kwargs):
+    fn = getattr(tool, "fn", tool)
+    res = fn(*args, **kwargs)
+    return asyncio.run(res) if inspect.iscoroutine(res) else res
 
 FILES = {
     "engine/state.py": '''"""World state ledger."""
@@ -235,13 +243,17 @@ def test_mcp_tools(repo, monkeypatch):
 
     @contextmanager
     def fake_open(_index: str):
-        yield entry, conn, s
+        c = db.connect(root / "t.db")
+        try:
+            yield entry, c, Searcher(c, repo_root=root)
+        finally:
+            c.close()
 
     monkeypatch.setattr(mcp_server, "_open_index", fake_open)
     monkeypatch.setattr(config, "DATA_DIR", root / ".codesearch")
 
     def call(tool, *args, **kwargs):
-        fn = getattr(tool, "fn", tool)
+        return _call_mcp(tool, *args, **kwargs)
         return fn(*args, **kwargs)
 
     res = call(mcp_server.search_code, "sample", "record area", limit=3)
@@ -424,10 +436,14 @@ def test_date_filtering_keyword_semantic_and_mcp(tmp_path, monkeypatch):
 
         @contextmanager
         def fake_open(_index: str):
-            yield entry, conn, s
+            c = db.connect(tmp_path / "t.db")
+            try:
+                yield entry, c, Searcher(c, repo_root=tmp_path)
+            finally:
+                c.close()
 
         monkeypatch.setattr(mcp_server, "_open_index", fake_open)
-        fn = getattr(mcp_server.search_code, "fn", mcp_server.search_code)
+        fn = lambda *a, **kw: _call_mcp(mcp_server.search_code, *a, **kw)
         mcp_res = fn("notes", "lantern", after="2026-06-15", before="2026-06-15")
         assert {r["file"] for r in mcp_res["results"]} == {"new_note.md"}
         bad = fn("notes", "lantern", after="not-a-date")
@@ -465,9 +481,20 @@ def test_embed_texts_bisects_and_trims_context_errors_and_query_instruction(monk
 
     monkeypatch.setattr(embedder, "_session", lambda: FakeSession())
 
-    vecs = embedder.embed_texts(["short a", "x" * 2000, "short b"])
-    assert vecs.shape == (3, 3)
-    assert any(len(c) == 1 and len(c[0]) <= 1200 for c in calls)
+    with pytest.raises(embedder.ContextLimitError, match="exceeded server context size"):
+        embedder.embed_texts(["short a", "x" * 2000, "short b"])
+    assert any(len(c) == 1 and len(c[0]) == 2000 for c in calls)
+    node = {
+        "kind": "function",
+        "name": "describe_timepiece_reading",
+        "qualified_name": "engine/time_perception.py::describe_timepiece_reading",
+        "signature": "def describe_timepiece_reading(world, item_node) -> str",
+        "docstring": "Return a live time reading.",
+        "source": "def describe_timepiece_reading(world, item_node) -> str:\n    if is_sundial_node(item_node):\n        return 'casts no shadow'\n",
+        "rel_path": "engine/time_perception.py",
+    }
+    parts = embedder.part_texts(node)
+    assert "is_sundial_node" in parts["function"] and "casts no shadow" in parts["function"]
 
     calls.clear()
     monkeypatch.setattr(config, "EMBED_QUERY_INSTRUCTION", "Instruct: find code\nQuery:")
@@ -703,7 +730,7 @@ def test_pdf_end_to_end_index_graph_mcp_and_api(tmp_path):
         from codesearch import registry
 
         registry.upsert_entry(tmp_path, name="manual")
-        get_code_fn = getattr(mcp_server.get_code, "fn", mcp_server.get_code)
+        get_code_fn = lambda *a, **kw: _call_mcp(mcp_server.get_code, *a, **kw)
         got = get_code_fn("manual", "docs/manual.pdf", 1, 25)
         assert got["index"] == "manual"
         assert got["unit"] == "pages"
@@ -906,9 +933,9 @@ def test_diag_mcp_timings_stall_watchdog_and_query_timeout(tmp_path, monkeypatch
         monkeypatch.setattr(config, "EMBED_QUERY_TIMEOUT", 7.5)
         monkeypatch.setenv("CODESEARCH_DEBUG_TIMINGS", "1")
 
-        search_fn = getattr(mcp_server.search_code, "fn", mcp_server.search_code)
-        stats_fn = getattr(mcp_server.codesearch_stats, "fn", mcp_server.codesearch_stats)
-        logs_fn = getattr(mcp_server.codesearch_logs, "fn", mcp_server.codesearch_logs)
+        search_fn = lambda *a, **kw: _call_mcp(mcp_server.search_code, *a, **kw)
+        stats_fn = lambda *a, **kw: _call_mcp(mcp_server.codesearch_stats, *a, **kw)
+        logs_fn = lambda *a, **kw: _call_mcp(mcp_server.codesearch_logs, *a, **kw)
 
         res = search_fn("lantern", "Lantern", limit=5)
         assert res["index"] == "lantern"
@@ -995,11 +1022,11 @@ def test_mcp_requires_index_schema_errors_and_multi_index_isolation(tmp_path, mo
         monkeypatch.setenv("CODESEARCH_INDEXES", f"beta={beta}")
         config.set_root(gamma)
 
-        list_fn = getattr(mcp_server.list_indexes, "fn", mcp_server.list_indexes)
-        search_fn = getattr(mcp_server.search_code, "fn", mcp_server.search_code)
-        code_fn = getattr(mcp_server.get_code, "fn", mcp_server.get_code)
-        stats_fn = getattr(mcp_server.codesearch_stats, "fn", mcp_server.codesearch_stats)
-        render_fn = getattr(mcp_server.render_code_graph, "fn", mcp_server.render_code_graph)
+        list_fn = lambda *a, **kw: _call_mcp(mcp_server.list_indexes, *a, **kw)
+        search_fn = lambda *a, **kw: _call_mcp(mcp_server.search_code, *a, **kw)
+        code_fn = lambda *a, **kw: _call_mcp(mcp_server.get_code, *a, **kw)
+        stats_fn = lambda *a, **kw: _call_mcp(mcp_server.codesearch_stats, *a, **kw)
+        render_fn = lambda *a, **kw: _call_mcp(mcp_server.render_code_graph, *a, **kw)
 
         listed = list_fn()
         by_id = {it["id"]: it for it in listed["indexes"]}
@@ -1048,6 +1075,98 @@ def test_mcp_requires_index_schema_errors_and_multi_index_isolation(tmp_path, mo
         mcp_server.clear_caches()
         diag.shutdown()
         config.set_root(orig_root)
+
+
+def test_schedule_pack_warmup_dedup_per_part_and_per_db_lock(tmp_path, monkeypatch):
+    import threading
+
+    db_path = tmp_path / ".codesearch" / "codesearch.db"
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    c = db.connect(db_path)
+    c.close()
+
+    started = threading.Event()
+    release = threading.Event()
+    seen_parts: list[tuple[str, ...]] = []
+    active_count = 0
+    max_concurrent = 0
+    count_lock = threading.Lock()
+
+    class FakeVectorIndex:
+        def __init__(self, conn, parts=None, *, allow_sql_build=True):
+            nonlocal active_count, max_concurrent
+            with count_lock:
+                active_count += 1
+                max_concurrent = max(max_concurrent, active_count)
+                seen_parts.append(tuple(parts or ()))
+            started.set()
+            release.wait(timeout=3.0)
+            with count_lock:
+                active_count -= 1
+
+    monkeypatch.setattr(embedder, "VectorIndex", FakeVectorIndex)
+
+    done1 = threading.Event()
+    done2 = threading.Event()
+    assert embedder.schedule_pack_warmup(db_path, ("function_name", "function"), on_done=done1.set) is True
+    assert started.wait(timeout=2.0)
+
+    # Identical or subset parts while active must NOT schedule another worker
+    assert embedder.schedule_pack_warmup(db_path, ("function",)) is False
+    # Overlapping tuple with one new part ('comment',) schedules ONLY ('comment',), serialized by per-DB lock
+    assert embedder.schedule_pack_warmup(db_path, ("function_name", "comment"), on_done=done2.set) is True
+
+    release.set()
+    assert done1.wait(timeout=3.0)
+    assert done2.wait(timeout=3.0)
+    assert max_concurrent == 1
+    assert seen_parts == [("function_name", "function"), ("comment",)]
+
+
+def test_code_neighbors_links_and_connects(tmp_path, monkeypatch):
+    from codesearch import mcp_server, registry
+
+    orig_root = config.REPO_ROOT
+    mcp_server.clear_caches()
+    try:
+        config.set_root(tmp_path)
+        (tmp_path / "docs").mkdir()
+        (tmp_path / "docs" / "alpha.md").write_text("# Alpha\n\nSee [[beta]]\n", encoding="utf-8")
+        (tmp_path / "docs" / "beta.md").write_text("# Beta\n\nTarget doc\n", encoding="utf-8")
+        (tmp_path / "graph.json").write_text(
+            json.dumps({
+                "room_a": {"target": "room_b"},
+                "room_b": {"label": "Hall"},
+            }),
+            encoding="utf-8",
+        )
+        conn = db.connect()
+        indexer.index(conn, tmp_path, force=True)
+        conn.close()
+
+        reg_file = tmp_path / "indexes.json"
+        monkeypatch.setattr(registry, "REGISTRY_FILE", reg_file, raising=False)
+        monkeypatch.setenv("CODESEARCH_REGISTRY_FILE", str(reg_file))
+        registry.upsert_entry(tmp_path, name="story")
+
+        # Markdown LINKS_TO: section 'Alpha' -> file 'docs/beta.md'
+        sec_nb = _call_mcp(mcp_server.code_neighbors, "story", "Alpha")
+        assert any(it["file"] == "docs/beta.md" for it in sec_nb.get("links_to", []))
+
+        beta_nb = _call_mcp(mcp_server.code_neighbors, "story", "docs/beta.md")
+        assert any(it["file"] == "docs/alpha.md" for it in beta_nb.get("linked_from", []))
+
+        # JSON CONNECTS_TO: room_a -> room_b
+        ra_nb = _call_mcp(mcp_server.code_neighbors, "story", "room_a")
+        assert any(it["name"].endswith("room_b") for it in ra_nb.get("connects_to", []))
+
+        rb_nb = _call_mcp(mcp_server.code_neighbors, "story", "room_b")
+        assert any(it["name"].endswith("room_a") for it in rb_nb.get("connected_from", []))
+    finally:
+        mcp_server.clear_caches()
+        config.set_root(orig_root)
+
+
 
 
 def test_cli_inspect_dumps_nodes_parts_edges_and_refs(tmp_path, capsys):
@@ -1427,7 +1546,8 @@ def test_boolean_and_or_not_search_and_mcp_payload(tmp_path):
         assert "ice_bolt.py" not in q_files
 
         # MCP search_code accepts must_terms / should_terms / not_terms.
-        res = mcp_server.search_code.fn(
+        res = _call_mcp(
+            mcp_server.search_code,
             index=str(tmp_path),
             query="",
             must_terms=["spell"],
@@ -1619,7 +1739,8 @@ def test_sim_not_path_cosine_margin_and_block_downweight(tmp_path, monkeypatch):
         searcher = search.Searcher(conn, repo_root=tmp_path)
 
         # 1. not_path excludes dev_tasks/ cleanly in both FTS and MCP search_code.
-        res = mcp_server.search_code.fn(
+        res = _call_mcp(
+            mcp_server.search_code,
             index=str(tmp_path),
             query="fear",
             not_path="dev_tasks/",
@@ -1658,5 +1779,449 @@ def test_sim_not_path_cosine_margin_and_block_downweight(tmp_path, monkeypatch):
         config.set_root(orig_root)
 
 
+def test_find_symbol_indexed_lookup(tmp_path):
+    from codesearch import config, db, graph
+
+    orig_root = config.REPO_ROOT
+    try:
+        (tmp_path / "pkg").mkdir()
+        (tmp_path / "pkg" / "net.py").write_text(
+            "class GraphNetwork:\n    def sync(self):\n        return 1\n\n"
+            "class Other:\n    def sync(self):\n        return 2\n",
+            encoding="utf-8",
+        )
+        config.set_root(tmp_path)
+        from codesearch import indexer
+        conn = db.connect()
+        indexer.index(conn, tmp_path, force=True)
+
+        # Bare name returns both methods
+        bare = graph.find_symbol(conn, "sync")
+        assert len(bare) == 2
+
+        # Qualified suffix with dot or :: filters to GraphNetwork::sync
+        dot_hits = graph.find_symbol(conn, "GraphNetwork.sync")
+        assert len(dot_hits) == 1
+        assert dot_hits[0]["qualified_name"] == "pkg/net.py::GraphNetwork::sync"
+
+        col_hits = graph.find_symbol(conn, "GraphNetwork::sync")
+        assert len(col_hits) == 1
+        assert col_hits[0]["qualified_name"] == "pkg/net.py::GraphNetwork::sync"
+
+        # Full qualified_name lookup
+        full_hits = graph.find_symbol(conn, "pkg/net.py::Other::sync")
+        assert len(full_hits) == 1
+        assert full_hits[0]["qualified_name"] == "pkg/net.py::Other::sync"
+
+        # Verify SQLite query plan uses indexes, never SCAN nodes
+        ph = ",".join("?" * len(graph.SYMBOL_KINDS))
+        plan_rows = conn.execute(
+            f"EXPLAIN QUERY PLAN SELECT {graph.NODE_COLS} {graph.NODE_FROM} "
+            f"WHERE n.kind IN ({ph}) AND n.name = ? "
+            "UNION "
+            f"SELECT {graph.NODE_COLS} {graph.NODE_FROM} "
+            f"WHERE n.kind IN ({ph}) AND n.qualified_name = ?",
+            (*graph.SYMBOL_KINDS, "sync", *graph.SYMBOL_KINDS, "GraphNetwork::sync"),
+        ).fetchall()
+        plan_text = " | ".join(str(tuple(r)) for r in plan_rows)
+        assert "SCAN n" not in plan_text
+        assert "idx_nodes_name" in plan_text
+        assert "idx_nodes_qname" in plan_text
+        conn.close()
+    finally:
+        config.set_root(orig_root)
 
 
+def test_mcp_nonblocking_concurrent_tools(tmp_path, monkeypatch):
+    import threading
+    import time
+    from contextlib import contextmanager
+    from codesearch import diag, mcp_server, registry
+
+    orig_root = config.REPO_ROOT
+    mcp_server.clear_caches()
+    diag.shutdown()
+    try:
+        config.set_root(tmp_path)
+        (tmp_path / "a.py").write_text("def hello():\n    return 1\n", encoding="utf-8")
+        conn = db.connect()
+        indexer.index(conn, tmp_path, force=True)
+        conn.close()
+
+        reg_file = tmp_path / "indexes.json"
+        monkeypatch.setattr(registry, "REGISTRY_FILE", reg_file, raising=False)
+        monkeypatch.setenv("CODESEARCH_REGISTRY_FILE", str(reg_file))
+        monkeypatch.setenv("CODESEARCH_MCP_LOG_DIR", str(tmp_path))
+        registry.upsert_entry(tmp_path, name="demo")
+
+        started = threading.Event()
+        release = threading.Event()
+
+        @contextmanager
+        def slow_open(index: str):
+            entry = registry.resolve_index(index)
+            c = db.connect(entry.db_path)
+            try:
+                started.set()
+                release.wait(timeout=5.0)
+                yield entry, c, Searcher(c, repo_root=entry.path)
+            finally:
+                c.close()
+
+        monkeypatch.setattr(mcp_server, "_open_index", slow_open)
+
+        async def _run():
+            slow_task = asyncio.create_task(mcp_server.code_neighbors.fn("demo", "hello"))
+            # Wait until slow_task is inside the worker thread
+            await asyncio.to_thread(started.wait, 2.0)
+            t0 = time.perf_counter()
+            logs_res = await mcp_server.codesearch_logs.fn(lines=10)
+            list_res = await mcp_server.list_indexes.fn()
+            dt = time.perf_counter() - t0
+            release.set()
+            nb_res = await slow_task
+            return logs_res, list_res, nb_res, dt
+
+        logs_res, list_res, nb_res, dt = asyncio.run(_run())
+        assert dt < 1.0
+        assert "lines" in logs_res
+        assert list_res["count"] >= 1
+        assert nb_res["symbol"].endswith("hello")
+    finally:
+        mcp_server.clear_caches()
+        diag.shutdown()
+        config.set_root(orig_root)
+
+
+def test_schedule_pack_warmup_dedup_per_part_and_per_db_lock(tmp_path, monkeypatch):
+    import threading
+
+    db_path = tmp_path / ".codesearch" / "codesearch.db"
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    c = db.connect(db_path)
+    c.close()
+
+    started = threading.Event()
+    release = threading.Event()
+    seen_parts: list[tuple[str, ...]] = []
+    active_count = 0
+    max_concurrent = 0
+    count_lock = threading.Lock()
+
+    class FakeVectorIndex:
+        def __init__(self, conn, parts=None, *, allow_sql_build=True):
+            nonlocal active_count, max_concurrent
+            with count_lock:
+                active_count += 1
+                max_concurrent = max(max_concurrent, active_count)
+                seen_parts.append(tuple(parts or ()))
+            started.set()
+            release.wait(timeout=3.0)
+            with count_lock:
+                active_count -= 1
+
+    monkeypatch.setattr(embedder, "VectorIndex", FakeVectorIndex)
+
+    done1 = threading.Event()
+    done2 = threading.Event()
+    assert embedder.schedule_pack_warmup(db_path, ("function_name", "function"), on_done=done1.set) is True
+    assert started.wait(timeout=2.0)
+
+    # Identical or subset parts while active must NOT schedule another worker
+    assert embedder.schedule_pack_warmup(db_path, ("function",)) is False
+    # Overlapping tuple with one new part ('comment',) schedules ONLY ('comment',), serialized by per-DB lock
+    assert embedder.schedule_pack_warmup(db_path, ("function_name", "comment"), on_done=done2.set) is True
+
+    release.set()
+    assert done1.wait(timeout=3.0)
+    assert done2.wait(timeout=3.0)
+    assert max_concurrent == 1
+    assert seen_parts == [("function_name", "function"), ("comment",)]
+
+
+def test_code_neighbors_links_and_connects(tmp_path, monkeypatch):
+    from codesearch import mcp_server, registry
+
+    orig_root = config.REPO_ROOT
+    mcp_server.clear_caches()
+    try:
+        config.set_root(tmp_path)
+        (tmp_path / "docs").mkdir()
+        (tmp_path / "docs" / "alpha.md").write_text("# Alpha\n\nSee [[beta]]\n", encoding="utf-8")
+        (tmp_path / "docs" / "beta.md").write_text("# Beta\n\nTarget doc\n", encoding="utf-8")
+        (tmp_path / "graph.json").write_text(
+            json.dumps({
+                "room_a": {"target": "room_b"},
+                "room_b": {"label": "Hall"},
+            }),
+            encoding="utf-8",
+        )
+        conn = db.connect()
+        indexer.index(conn, tmp_path, force=True)
+        conn.close()
+
+        reg_file = tmp_path / "indexes.json"
+        monkeypatch.setattr(registry, "REGISTRY_FILE", reg_file, raising=False)
+        monkeypatch.setenv("CODESEARCH_REGISTRY_FILE", str(reg_file))
+        registry.upsert_entry(tmp_path, name="story")
+
+        # Markdown LINKS_TO: section 'Alpha' -> file 'docs/beta.md'
+        sec_nb = _call_mcp(mcp_server.code_neighbors, "story", "Alpha")
+        assert any(it["file"] == "docs/beta.md" for it in sec_nb.get("links_to", []))
+
+        beta_nb = _call_mcp(mcp_server.code_neighbors, "story", "docs/beta.md")
+        assert any(it["file"] == "docs/alpha.md" for it in beta_nb.get("linked_from", []))
+
+        # JSON CONNECTS_TO: room_a -> room_b
+        ra_nb = _call_mcp(mcp_server.code_neighbors, "story", "room_a")
+        assert any(it["name"].endswith("room_b") for it in ra_nb.get("connects_to", []))
+
+        rb_nb = _call_mcp(mcp_server.code_neighbors, "story", "room_b")
+        assert any(it["name"].endswith("room_a") for it in rb_nb.get("connected_from", []))
+    finally:
+        mcp_server.clear_caches()
+        config.set_root(orig_root)
+
+
+
+
+
+
+
+
+
+
+
+def test_soft_or_fallback_and_large_function_splitting(tmp_path):
+    """Multi-word natural-language queries fall back to soft OR on 0 AND hits (unless strict/must), and large functions split into linked block chunks."""
+    body_lines = [f"    val_{i} = 'chunk_payload_marker_{i}' * 3" for i in range(160)]
+    big_src = (
+        "def huge_handler(world, cmd):\n"
+        '    """Handle a massive dispatch table for time and weather checks."""\n'
+        + "\n".join(body_lines)
+        + "\n    return val_159\n"
+    )
+    (tmp_path / "big.py").write_text(big_src, encoding="utf-8")
+    conn = db.connect(":memory:")
+    indexer.index(conn, root=tmp_path)
+
+    blocks = conn.execute(
+        "SELECT id, qualified_name, kind, parent_id FROM nodes WHERE kind = 'block' ORDER BY line_start"
+    ).fetchall()
+    assert len(blocks) >= 2
+    assert all("::part_" in b["qualified_name"] for b in blocks)
+    func_row = conn.execute("SELECT id FROM nodes WHERE kind = 'function' AND name = 'huge_handler'").fetchone()
+    assert all(b["parent_id"] == func_row["id"] for b in blocks)
+
+    s_obj = Searcher(conn)
+    hits_soft = s_obj.search("aproximate massive dispatch handler bogusword", semantic=False, strict=False)
+    assert hits_soft, "expected soft OR fallback to find hits despite typo/filler words"
+    assert s_obj.last_timings.get("kw_or_fallback") is True
+
+    hits_strict = s_obj.search("aproximate massive dispatch handler bogusword", semantic=False, strict=True)
+    assert hits_strict == []
+
+    hits_must = s_obj.search("massive dispatch", must_terms=["bogusword"], semantic=False, strict=False)
+    assert hits_must == []
+    conn.close()
+
+
+
+def test_part_function_searches_body_and_excludes_prose(tmp_path):
+    """--part function searches signature, source, and split words and excludes Markdown prose sections."""
+    (tmp_path / "sun.py").write_text(
+        "def track_shadow(angle):\n    return calibrate_sundial_shadow(angle)\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "notes.md").write_text(
+        "# Sundial Notes\n\nMention calibrate_sundial_shadow in prose.\n",
+        encoding="utf-8",
+    )
+    conn = db.connect(":memory:")
+    indexer.index(conn, root=tmp_path)
+    searcher = Searcher(conn)
+
+    hits_exact = searcher.search("calibrate_sundial_shadow", part="function", strict=True, semantic=False)
+    assert len(hits_exact) == 1
+    assert hits_exact[0]["name"] == "track_shadow"
+    assert hits_exact[0]["kind"] == "function"
+
+    hits_split = searcher.search("sundial shadow", part="function", semantic=False)
+    assert hits_split
+    assert all(h["kind"] in ("function", "method", "class", "block") for h in hits_split)
+    conn.close()
+
+
+def test_reranker_includes_docstring_and_graph_summary_batched_queries(tmp_path):
+    """candidate_document_text includes docstring and graph.summary executes <= 4 SQL statements."""
+    from codesearch import reranker
+
+    (tmp_path / "mod.py").write_text(
+        "def caller_fn():\n    return target_fn()\n\n"
+        "def target_fn():\n    \"\"\"Unique lantern calibration prose.\"\"\"\n    return 42\n",
+        encoding="utf-8",
+    )
+    conn = db.connect(":memory:")
+    indexer.index(conn, root=tmp_path)
+    target_brief = graph.find_symbol(conn, "target_fn")[0]
+    target = graph.get_node(conn, target_brief["id"])
+
+    doc_text = reranker.candidate_document_text(target)
+    assert "Unique lantern calibration prose." in doc_text
+
+    sql_calls: list[str] = []
+    conn.set_trace_callback(sql_calls.append)
+    try:
+        rel = graph.summary(conn, target["id"])
+    finally:
+        conn.set_trace_callback(None)
+    assert len(sql_calls) <= 4, f"expected <= 4 SQL queries in graph.summary, got {len(sql_calls)}"
+    assert "called_by" in rel
+    conn.close()
+
+
+def test_fts5_quorum_fallback_four_plus_words(tmp_path):
+    """5-word query returns 5/5 and 3/5 quorum hits while excluding 1/5 noise when strict=False."""
+    (tmp_path / "full.md").write_text("# Full\n\ncharacter fear panic threshold decay\n", encoding="utf-8")
+    (tmp_path / "quorum.md").write_text("# Quorum\n\ncharacter fear panic response\n", encoding="utf-8")
+    (tmp_path / "noise.md").write_text("# Noise\n\ncharacter profile only\n", encoding="utf-8")
+    conn = db.connect(":memory:")
+    indexer.index(conn, root=tmp_path)
+    searcher = Searcher(conn)
+
+    hits = searcher.search("character fear panic threshold decay", limit=5, semantic=False, strict=False)
+    files = [h["file"] for h in hits]
+    assert "full.md" in files
+    assert "quorum.md" in files
+    assert "noise.md" not in files
+    assert files[0] == "full.md"
+    assert searcher.last_timings.get("kw_quorum_fallback") is True
+
+    strict_hits = searcher.search("character fear panic threshold decay", limit=5, semantic=False, strict=True)
+    assert [h["file"] for h in strict_hits] == ["full.md"]
+    conn.close()
+
+
+def test_taskweave_cross_file_edges_and_terminal_downranking(tmp_path):
+    """Taskweave JSON tasks emit cross-file CONNECTS_TO edges and terminal tasks rank below active tasks."""
+    (tmp_path / "tasks" / "todo" / "core").mkdir(parents=True)
+    (tmp_path / "tasks" / "superseded" / "core").mkdir(parents=True)
+    (tmp_path / "tasks" / "todo" / "core" / "task-1.json").write_text(
+        json.dumps({
+            "id": "task-1",
+            "title": "Active beacon router",
+            "status": "todo",
+            "priority": "high",
+            "relations": {"depends_on": ["task-2"]},
+            "sections": {"what": "Implement quantum beacon router."},
+        }),
+        encoding="utf-8",
+    )
+    (tmp_path / "tasks" / "superseded" / "core" / "task-2.json").write_text(
+        json.dumps({
+            "id": "task-2",
+            "title": "Legacy beacon router",
+            "status": "superseded",
+            "priority": "high",
+            "relations": {},
+            "sections": {"what": "Implement quantum beacon router."},
+        }),
+        encoding="utf-8",
+    )
+    conn = db.connect(":memory:")
+    indexer.index(conn, root=tmp_path)
+
+    t1 = conn.execute("SELECT id FROM nodes WHERE kind = 'record' AND name = 'task-1'").fetchone()
+    t2 = conn.execute("SELECT id FROM nodes WHERE kind = 'record' AND name = 'task-2'").fetchone()
+    assert t1 is not None and t2 is not None
+    edge = conn.execute(
+        "SELECT kind, meta FROM edges WHERE source_id = ? AND target_id = ?",
+        (t1["id"], t2["id"]),
+    ).fetchone()
+    assert edge is not None and edge["kind"] == "CONNECTS_TO" and edge["meta"] == "task:depends_on"
+    rel_sum = graph.summary(conn, t1["id"])
+    assert "connects_to" in rel_sum
+
+    searcher = Searcher(conn)
+    hits = searcher.search("quantum beacon router", semantic=False)
+    assert hits and hits[0]["file"].startswith("tasks/todo/")
+    conn.close()
+
+
+def test_glob_path_not_path_and_mcp_fuzzy_outline_get_code_offset_refresh(tmp_path, monkeypatch):
+    """Wildcards in path/not_path, fuzzy file_outline/get_code, offset pagination, refresh_index, and boot crash logging."""
+    import subprocess
+    from codesearch import mcp_server, registry
+
+    orig_root = config.REPO_ROOT
+    mcp_server.clear_caches()
+    try:
+        config.set_root(tmp_path)
+        (tmp_path / "engine").mkdir()
+        (tmp_path / "other").mkdir()
+        (tmp_path / "engine" / "State.py").write_text(
+            "def alpha_beacon():\n    return 1\n\ndef beta_beacon():\n    return 2\n",
+            encoding="utf-8",
+        )
+        (tmp_path / "engine" / "state.test.js").write_text(
+            "function alpha_beacon() { return 0; }\n",
+            encoding="utf-8",
+        )
+        (tmp_path / "other" / "dup.py").write_text("def beacon_other():\n    return 3\n", encoding="utf-8")
+        (tmp_path / "engine" / "dup.py").write_text("def beacon_engine():\n    return 4\n", encoding="utf-8")
+
+        conn = db.connect()
+        indexer.index(conn, tmp_path, force=True)
+
+        searcher = Searcher(conn)
+        glob_hits = searcher.search("alpha_beacon", path_prefix="engine/*.py", not_path="*.test.js", semantic=False)
+        assert glob_hits and all(h["file"] == "engine/State.py" for h in glob_hits)
+        conn.close()
+
+        reg_file = tmp_path / "indexes.json"
+        monkeypatch.setattr(registry, "REGISTRY_FILE", reg_file, raising=False)
+        monkeypatch.setenv("CODESEARCH_REGISTRY_FILE", str(reg_file))
+        registry.upsert_entry(tmp_path, name="demo")
+
+        out_ci = _call_mcp(mcp_server.file_outline, "demo", "./ENGINE/state.py")
+        assert out_ci["file"] == "engine/State.py"
+        out_base = _call_mcp(mcp_server.file_outline, "demo", "State.py")
+        assert out_base["file"] == "engine/State.py"
+        out_amb = _call_mcp(mcp_server.file_outline, "demo", "dup.py")
+        assert "candidates" in out_amb and len(out_amb["candidates"]) == 2
+
+        code_ci = _call_mcp(mcp_server.get_code, "demo", "State.py", 1, 2)
+        assert code_ci["file"] == "engine/State.py" and "alpha_beacon" in code_ci["code"]
+        code_trav = _call_mcp(mcp_server.get_code, "demo", "../outside.py", 1, 2)
+        assert "error" in code_trav
+
+        page1 = _call_mcp(mcp_server.search_code, "demo", "beacon", limit=2, offset=0)
+        page2 = _call_mcp(mcp_server.search_code, "demo", "beacon", limit=2, offset=2)
+        assert page1["total_matched"] >= 3
+        assert page2["offset"] == 2
+        assert {r["id"] for r in page1["results"]}.isdisjoint({r["id"] for r in page2["results"]})
+
+        (tmp_path / "engine" / "fresh.py").write_text("def brand_new_zephyr_fn():\n    return 9\n", encoding="utf-8")
+        ref_res = _call_mcp(mcp_server.refresh_index, "demo")
+        assert ref_res["changed"] >= 1
+        fresh_hits = _call_mcp(mcp_server.search_code, "demo", "brand_new_zephyr_fn", strict=True)
+        assert fresh_hits["results"]
+
+        log_dir = tmp_path / "logs"
+        monkeypatch.setenv("CODESEARCH_LOG_DIR", str(log_dir))
+        mcp_server._log_boot_crash("MCP_BOOT_CRASH", RuntimeError("simulated startup crash"))
+        assert "MCP_BOOT_CRASH" in (log_dir / "mcp.log").read_text(encoding="utf-8")
+
+        bat_path = Path(r"F:\AI\codesearch\codesearch.bat")
+        assert bat_path.is_file()
+        proc = subprocess.run(
+            ["cmd", "/c", str(bat_path), "--help"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        assert proc.returncode == 0
+        assert "codesearch" in proc.stdout.lower()
+    finally:
+        mcp_server.clear_caches()
+        config.set_root(orig_root)

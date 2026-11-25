@@ -1,0 +1,82 @@
+{
+  "schema_version": 1,
+  "id": "bug-8",
+  "kind": "bug",
+  "number": 8,
+  "title": "Fix embed_query kwarg regression, runtime EMBED_MODEL reload, and _incremental_pack_update NameError",
+  "status": "done",
+  "priority": "critical",
+  "area": "embeddings",
+  "tags": [
+    "embeddings",
+    "vecpack",
+    "search-engine",
+    "regression"
+  ],
+  "created": "2026-11-24",
+  "updated": "2026-11-25",
+  "horizon": "now",
+  "effort": "",
+  "goal": "",
+  "relations": {
+    "blocks": [],
+    "blocked_by": [],
+    "depends_on": [],
+    "related": [],
+    "parent": null,
+    "children": [],
+    "supersedes": [],
+    "superseded_by": [],
+    "invalidates": [],
+    "invalidated_by": []
+  },
+  "sections": {
+    "what": "Fix 4 broken baseline tests caused by Searcher.semantic passing unexpected model kwarg to embed_query, frozen self._text_model ignoring runtime config.EMBED_MODEL changes, and _meta_path/meta_path NameError disabling incremental .npy vector pack updates.",
+    "why": "Incremental .npy vector pack updates are currently 100% dead code due to a swallowed NameError, runtime --model switches fail to reload Searcher vectors, and 4 baseline unit tests are failing.",
+    "how": "Fix _meta_path -> meta_path in embedder._incremental_pack_update; add _active_text_model() on Searcher; only pass model kwarg to embed_query when active_model != config.EMBED_MODEL; remove duplicate test definitions at bottom of test_codesearch_db.py.",
+    "verify": "C:\\ProgramData\\miniconda3\\python.exe -m pytest F:\\AI\\codesearch\\tests -q",
+    "acceptance": [
+      {
+        "text": "Searcher._active_text_model() dynamically respects runtime config.EMBED_MODEL overrides while preserving stored meta/vec_cache fallback when unoverridden",
+        "done": true
+      },
+      {
+        "text": "embed_query() call in Searcher.semantic() passes model only when different from config.EMBED_MODEL and gracefully handles 1-arg monkeypatches",
+        "done": true
+      },
+      {
+        "text": "embedder._incremental_pack_update() fixes meta_path NameError so incremental .npy pack updates succeed and pass roundtrip tests",
+        "done": true
+      },
+      {
+        "text": "All 4 failing baseline pytest tests in tests/test_codesearch_db.py pass and duplicate test definitions are cleaned up",
+        "done": true
+      }
+    ],
+    "files": [
+      "src/codesearch/search.py",
+      "src/codesearch/embedder.py",
+      "tests/test_codesearch_db.py"
+    ],
+    "custom": {}
+  },
+  "links": {
+    "wiki": [],
+    "docs": [],
+    "commits": [],
+    "urls": []
+  },
+  "evidence": [
+    "pytest F:\\AI\\codesearch\\tests: 72 passed"
+  ],
+  "invalidation": null,
+  "extra": {},
+  "history": [
+    {
+      "from": "todo",
+      "to": "done",
+      "at": "2026-11-25T10:26:13Z",
+      "reason": "Implemented and verified"
+    }
+  ]
+}

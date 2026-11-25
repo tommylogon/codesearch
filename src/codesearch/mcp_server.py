@@ -21,38 +21,79 @@ import os
 import sys
 import threading
 import time
+import traceback
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Annotated, Optional, Union
 
-if __package__ in (None, ""):
-    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-    __package__ = "codesearch"
 
-from fastmcp import FastMCP                                  # noqa: E402
-from fastmcp.utilities.types import Image                    # noqa: E402
+def _boot_log_path() -> Path:
+    env_dir = os.environ.get("CODESEARCH_LOG_DIR", "").strip()
+    base = Path(env_dir).expanduser() if env_dir else (Path.home() / ".codesearch")
+    return base / "mcp.log"
 
-from . import config, db, diag, graph, registry, renderer    # noqa: E402
-from .parsers import pdf_parser                              # noqa: E402
-from .search import Searcher                                 # noqa: E402
+
+def _log_boot_crash(label: str, exc: BaseException) -> None:
+    """Write an uncaught startup or runtime crash directly to mcp.log without touching stdout."""
+    try:
+        log_path = _boot_log_path()
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+        tb_text = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+        with open(log_path, "a", encoding="utf-8", errors="replace") as fh:
+            fh.write(f"{stamp} ERROR [mcp] {label} pid={os.getpid()}: {exc}\n{tb_text}\n")
+            fh.flush()
+    except Exception:
+        pass
+
+
+try:
+    import anyio
+    from pydantic import Field
+
+    if __package__ in (None, ""):
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+        __package__ = "codesearch"
+
+    from fastmcp import FastMCP                                  # noqa: E402
+    from fastmcp.utilities.types import Image                    # noqa: E402
+
+    from . import config, db, diag, embedder, graph, indexer, registry, renderer  # noqa: E402
+    from .parsers import pdf_parser                              # noqa: E402
+    from .search import Searcher                                 # noqa: E402
+except BaseException as _boot_exc:
+    _log_boot_crash("MCP_BOOT_CRASH", _boot_exc)
+    raise
 
 MCP_INSTRUCTIONS = """\
-Multi-index hybrid keyword + 4-part semantic search and relational graph server.
+Multi-index hybrid keyword (SQLite FTS5) + 4-part semantic vector search and relational graph server.
 
-Best practices:
-0. REQUIRED `index`: there is NO default workspace. Every tool call (except `list_indexes` and `codesearch_logs`) MUST pass `index` (alias from `list_indexes()` or repo path).
-1. `search_code` recipes (pick the right pattern):
-   - Concept / natural-language search: `search_code(index=..., query="how fear panic works", part="comment")`
-     Note: `query` ANDs all its words in the keyword leg, so long sentences rely on semantic search unless you split keywords into `should_terms`.
-   - Exact symbol / strict keyword search: `search_code(index=..., must_terms=["ThreatDetector"], strict=True)`
-   - Boolean + hybrid search: `search_code(index=..., query="", must_terms=["fear"], should_terms=["panic", "threat"], not_terms=["goblin"])`
-     Rule: `not_terms` ALWAYS excludes semantic hits; `must_terms` only blocks non-matching semantic hits when `strict=True`.
+CRITICAL RULES (READ BEFORE CALLING `search_code`):
+0. REQUIRED `index`: There is NO default workspace. Every tool call (except `list_indexes` and `codesearch_logs`) MUST pass `index` (alias from `list_indexes()` or repo path).
+1. DO NOT STUFF A BAG OF SYNONYMS INTO `query`!
+   - WRONG: `search_code(index="viwo", query="habits quirks involuntary persona traits speech_pattern fears traumas")`
+     (Why wrong: `query` is embedded as a sentence AND keyword-searched with AND across words. Dumping 8-10 disconnected synonyms muddies the embedding vector and breaks keyword AND!)
+   - RIGHT (Concept + OR synonyms):
+     `search_code(index="viwo", query="character persona habits and involuntary quirks", should_terms=["habits", "quirks", "speech_pattern", "fears", "traumas"])`
+   - RIGHT (Exact symbol / literal identifier lookup):
+     `search_code(index="viwo", must_terms=["ThreatDetector"], strict=True)`
+   - RIGHT (Strict OR across multiple field names / identifiers, no semantic noise):
+     `search_code(index="viwo", should_terms=["habits", "quirks", "speech_pattern", "fears", "traumas"], strict=True)`
+   - RIGHT (Boolean AND + OR + NOT):
+     `search_code(index="viwo", query="how fear triggers panic", must_terms=["fear"], should_terms=["panic", "threat", "flee"], not_terms=["goblin"], not_path="tests/")`
+   - Boolean semantics:
+     * `query`: Short natural-language concept (2-7 words) or single identifier. Used for semantic embedding + FTS5 AND (auto-relaxes to soft OR if >=3 tokens yield 0 AND hits when `strict=False` and `must_terms` is empty).
+     * `must_terms`: List of words/phrases that MUST ALL appear (FTS5 AND). With `strict=True`, also blocks semantic-only hits that lack them.
+     * `should_terms`: List of alternative/synonym words where ANY match boosts ranking (FTS5 OR). Always put synonym bags here, NEVER in `query`.
+     * `not_terms`: List of words to exclude (FTS5 NOT). ALWAYS excludes BOTH keyword AND semantic hits.
 2. Filters on `search_code`:
-   - `part`: `'comment'` (docstrings/prose), `'function_name'` or `'function'` (code), `'filename'` (paths/files).
-   - `path`: repo-relative prefix with forward slashes ONLY (e.g. `'engine/'`, NEVER `'F:\\AI\\...'`).
+   - `part`: `'comment'` (docstrings/prose), `'function_name'` (symbols/paths), `'function'` (full signatures + implementation bodies), `'filename'` (file paths).
+   - `path` / `not_path`: repo-relative prefix(es) with forward slashes ONLY (e.g. `path='engine/'`, `not_path='tests/'`, NEVER `'F:\\AI\\...'`).
    - `language`: `'python'`, `'typescript'`, `'javascript'`, `'markdown'`, `'json'`, `'csv'`, `'html'`, `'text'`, `'pdf'`, `'image'`.
-   - `kind`: `'file'`, `'class'`, `'function'`, `'method'`, `'variable'`, `'comment'`, `'section'`, `'block'`, `'record'`, `'tag'`.
+   - `kind`: `'file'`, `'class'`, `'function'`, `'method'`, `'variable'`, `'comment'`, `'section'`, `'block'` (fenced code or large-function chunk), `'record'`, `'tag'`.
    - `after` / `before`: `'YYYY-MM-DD'`, ISO datetime, or Unix epoch.
    - `rerank=True`: optional stage-2 cross-encoder reranking (falls back cleanly to RRF if offline).
+   - Every hit includes raw max cosine similarity `sim` (0..1) and per-channel `ranks` (`keyword` vs `vec:*`).
 3. Every `search_code` hit already includes its 1-hop graph relations (`called_by`, `calls`, `referenced_by`, `reads`, `writes`).
 4. Walk deeper with `code_neighbors(index=..., symbol=..., direction='both', depth=1)` or `find_references(index=..., symbol=...)` (`[r]` reads / `[w]` writes).
 5. Inspect structure before reading: `file_outline(index=..., path=...)` -> `get_code(index=..., path=..., start=..., end=...)` (for `.pdf`, `start`/`end` are 1-based pages, max 20/call).
@@ -68,6 +109,8 @@ _caches_lock = threading.Lock()
 _banner_logged: set[str] = set()
 _log = diag.get_logger("mcp")
 _VALID_LOG_COMPONENTS = frozenset({"mcp", "cli", "web", "public_api"})
+_INDEX_LIMITER = anyio.CapacityLimiter(8)
+_DIAG_LIMITER = anyio.CapacityLimiter(4)
 
 
 def _log_dir() -> Path:
@@ -179,6 +222,13 @@ def _call_index(tool_name: str, index: str, fn, **fields) -> dict | list:
             return _index_error_payload(exc, exc.available)
 
 
+async def _call_index_async(tool_name: str, index: str, fn, **fields) -> dict | list:
+    return await anyio.to_thread.run_sync(
+        lambda: _call_index(tool_name, index, fn, **fields),
+        limiter=_INDEX_LIMITER,
+    )
+
+
 def _compact(hit: dict) -> dict:
     """One result, trimmed of presentation noise. Docstrings are returned whole."""
     out = {
@@ -202,22 +252,25 @@ def _compact(hit: dict) -> dict:
 
 
 @mcp.tool()
-def list_indexes() -> dict:
+async def list_indexes() -> dict:
     """List all registered/discovered codesearch indexes so callers know which `index` to pass."""
-    with _trace_tool("list_indexes") as span:
-        entries = registry.all_entries(extra_specs=_CLI_INDEX_SPECS)
-        items = registry.index_summary(entries)
-        span["count"] = len(items)
-        return {
-            "count": len(items),
-            "usage": "Pass `index` (id or indexed directory path) on every search, graph, outline, code, and stats call.",
-            "registry_file": str(registry.registry_path()),
-            "indexes": items,
-        }
+    def _run() -> dict:
+        with _trace_tool("list_indexes") as span:
+            entries = registry.all_entries(extra_specs=_CLI_INDEX_SPECS)
+            items = registry.index_summary(entries)
+            span["count"] = len(items)
+            return {
+                "count": len(items),
+                "usage": "Pass `index` (id or indexed directory path) on every search, graph, outline, code, and stats call.",
+                "registry_file": str(registry.registry_path()),
+                "indexes": items,
+            }
+
+    return await anyio.to_thread.run_sync(_run, limiter=_DIAG_LIMITER)
 
 
 @mcp.tool()
-def search_code(
+async def search_code(
     index: str,
     query: str = "",
     part: str | None = None,
@@ -231,26 +284,30 @@ def search_code(
     should_terms: list[str] | None = None,
     not_terms: list[str] | None = None,
     limit: int = 8,
+    offset: int = 0,
     after: str | None = None,
     before: str | None = None,
 ) -> dict:
-    """Hybrid search over a required `index` (FTS5 keyword + 4-part semantic fused by RRF).
-    index: required alias (from list_indexes()) or repo path.
-    query: concept/identifier (ANDs all words in keyword leg; use should_terms for OR bags).
-    must_terms / should_terms / not_terms: explicit AND / OR / NOT lists. not_terms always excludes semantic hits; must_terms only excludes non-matching semantic hits when strict=true.
-    part: filename|function_name|function|comment.
-    kind: file|class|function|method|variable|comment|section|block|record|tag.
-    language: python|typescript|javascript|markdown|json|csv|html|text|pdf|image.
-    path / not_path: repo-relative forward-slash prefix (e.g. 'engine/', not_path='dev_tasks/'), never an absolute path.
-    after/before: YYYY-MM-DD, ISO datetime, or Unix epoch.
-    strict=true keeps only keyword matches. rerank=true runs optional stage-2 reranking.
-    Each result includes sim (raw max cosine), 1-hop graph relations."""
+    """Hybrid search (SQLite FTS5 keyword + 4-part semantic vectors fused by RRF) over a required `index`.
+
+    HOW TO CALL THIS TOOL CORRECTLY:
+    1. Concept + OR synonyms (BEST for exploration):
+       search_code(index="viwo", query="character persona habits and quirks", should_terms=["habits", "quirks", "speech_pattern", "fears", "traumas"], path="engine/")
+    2. Exact symbol / field-name lookup (NO semantic noise):
+       search_code(index="viwo", should_terms=["habits", "quirks", "speech_pattern"], path="engine/", strict=True)
+    3. Required + excluded terms:
+       search_code(index="viwo", query="how fear triggers panic", must_terms=["fear"], not_terms=["goblin"], not_path="tests/")
+
+    DO NOT stuff a list of 6+ disconnected synonyms into `query`! `query` is embedded as a sentence AND keyword-ANDed; always put synonym bags in `should_terms`.
+    Each hit returns `sim` (raw max cosine 0..1), `ranks` (keyword vs vec:* breakdown), and 1-hop graph relations."""
 
     def _run(entry: registry.IndexEntry, _conn, searcher: Searcher, span: dict) -> dict:
+        safe_offset = max(0, int(offset or 0))
         try:
             hits = searcher.search(
                 query,
                 limit=limit,
+                offset=safe_offset,
                 kinds=[kind] if kind else None,
                 languages=[language] if language else None,
                 path_prefix=path,
@@ -267,7 +324,13 @@ def search_code(
         except ValueError as exc:
             span["error"] = str(exc)
             return {"index": entry.id, "error": f"invalid date filter: {exc}"}
-        out: dict = {"index": entry.id, "results": [_compact(h) for h in hits]}
+        out: dict = {
+            "index": entry.id,
+            "total_matched": getattr(searcher, "last_total_matched", len(hits)),
+            "results": [_compact(h) for h in hits],
+        }
+        if safe_offset:
+            out["offset"] = safe_offset
         notes: list[str] = []
         if searcher.last_vector_error:
             notes.append("keyword only: " + searcher.last_vector_error)
@@ -284,7 +347,7 @@ def search_code(
                 out["timings_ms"] = searcher.last_timings
         return out
 
-    return _call_index(
+    return await _call_index_async(
         "search_code",
         index,
         _run,
@@ -298,8 +361,35 @@ def search_code(
     )
 
 
+_SEARCH_CODE_PARAM_DOCS = {
+    "index": "REQUIRED registered index alias (from list_indexes(), e.g. 'viwo', 'codesearch', 'code') or absolute repo path.",
+    "query": (
+        "Short natural-language concept (2-7 words, e.g. 'how character fear triggers panic') or single symbol name. "
+        "NEVER stuff a bag of disconnected synonyms here (e.g. DO NOT pass 'habits quirks persona speech_pattern fears traumas'). "
+        "Put lists of alternative keywords/identifiers in `should_terms` and required words in `must_terms` instead. "
+        "May be empty ('') when using `must_terms` or `should_terms` alone."
+    ),
+    "part": "Optional vector space filter: 'comment' (docstrings/prose), 'function' (signatures + full code bodies), 'function_name' (symbol names/paths), 'filename' (file paths), or 'image'.",
+    "kind": "Optional AST/doc node kind: 'file', 'class', 'function', 'method', 'variable', 'comment', 'section', 'block' (fenced code or large-function chunk), 'record', or 'tag'.",
+    "language": "Optional language filter: 'python', 'typescript', 'javascript', 'markdown', 'json', 'csv', 'html', 'text', 'pdf', or 'image'.",
+    "path": "Optional repo-relative folder/file prefix using forward slashes ONLY (e.g. 'engine/', 'docs/'). NEVER pass an absolute path like 'F:\\AI\\...'.",
+    "not_path": "Optional repo-relative path prefix(es) to exclude (e.g. 'tests/' or ['tests/', 'docs/virtualWorld/dev_tasks/']).",
+    "strict": "If true, ONLY return hits that match the keyword/boolean terms (blocks semantic-only hits). Use strict=true for exact identifier or field-name searches.",
+    "rerank": "If true, run optional stage-2 cross-encoder reranking on top candidates (falls back cleanly to RRF if offline).",
+    "must_terms": "Explicit AND list: EVERY term in this list must appear in keyword matches (e.g. ['resolve_guess_time'] or ['fear', 'panic']). Pair with strict=true to require them on all returned hits.",
+    "should_terms": "Explicit OR list: ANY term in this list boosts keyword matches (e.g. ['habits', 'quirks', 'speech_pattern', 'fears', 'traumas']). ALWAYS put synonym bags and lists of candidate field names here instead of in `query`.",
+    "not_terms": "Explicit NOT list: terms to exclude from BOTH keyword AND semantic results (e.g. ['mock', 'deprecated', 'goblin']).",
+    "limit": "Maximum number of ranked hits to return (default 8).",
+    "after": "Optional lower file-mtime bound: 'YYYY-MM-DD', ISO datetime, or Unix epoch.",
+    "before": "Optional upper file-mtime bound: 'YYYY-MM-DD', ISO datetime, or Unix epoch.",
+}
+for _pname, _pdesc in _SEARCH_CODE_PARAM_DOCS.items():
+    if _pname in search_code.parameters.get("properties", {}):
+        search_code.parameters["properties"][_pname]["description"] = _pdesc
+
+
 @mcp.tool()
-def code_neighbors(index: str, symbol: str, direction: str = "both", depth: int = 1) -> dict:
+async def code_neighbors(index: str, symbol: str, direction: str = "both", depth: int = 1) -> dict:
     """Callers, callees and variable references of a symbol in a required `index`
     (name, Class.method or path::name). direction: callers|callees|both. depth>1 walks transitively."""
 
@@ -343,18 +433,26 @@ def code_neighbors(index: str, symbol: str, direction: str = "both", depth: int 
 
         if direction in ("callers", "both"):
             out["callers"] = fmt(walk(node["id"], graph.callers))
+            if lf := walk(node["id"], graph.linked_from):
+                out["linked_from"] = fmt(lf)
+            if cf := walk(node["id"], graph.connected_from):
+                out["connected_from"] = fmt(cf)
         if direction in ("callees", "both"):
             out["callees"] = fmt(walk(node["id"], graph.callees))
+            if lt := walk(node["id"], graph.links_to):
+                out["links_to"] = fmt(lt)
+            if ct := walk(node["id"], graph.connects_to):
+                out["connects_to"] = fmt(ct)
         if node["kind"] == "variable":
             out["referenced_by"] = fmt(graph.references(conn, node["id"]))
         span["matches"] = len(found)
         return out
 
-    return _call_index("code_neighbors", index, _run, symbol=symbol, direction=direction, depth=depth)
+    return await _call_index_async("code_neighbors", index, _run, symbol=symbol, direction=direction, depth=depth)
 
 
 @mcp.tool()
-def find_references(index: str, symbol: str) -> dict:
+async def find_references(index: str, symbol: str) -> dict:
     """Everything that touches a symbol in a required `index`: callers (functions),
     readers/writers (variables), importers, subclasses, and wikilinks."""
 
@@ -379,16 +477,26 @@ def find_references(index: str, symbol: str) -> dict:
             },
         }
 
-    return _call_index("find_references", index, _run, symbol=symbol)
+    return await _call_index_async("find_references", index, _run, symbol=symbol)
 
 
 @mcp.tool()
-def file_outline(index: str, path: str) -> dict:
+async def file_outline(index: str, path: str) -> dict:
     """Skeleton of one file in a required `index` (classes, functions, variables, doc sections)
     with line numbers, instead of reading the whole file."""
 
     def _run(entry: registry.IndexEntry, conn, _searcher, span: dict) -> dict:
-        out = graph.outline(conn, path.replace("\\", "/"))
+        resolved, candidates = graph.resolve_indexed_path(conn, path)
+        if resolved is None:
+            span["error"] = "ambiguous_path" if candidates else "not_indexed"
+            if candidates:
+                return {
+                    "index": entry.id,
+                    "error": f"{path} matches multiple indexed files in {entry.id}",
+                    "candidates": candidates,
+                }
+            return {"index": entry.id, "error": f"{path} is not indexed in {entry.id}"}
+        out = graph.outline(conn, resolved)
         if out is None:
             span["error"] = "not_indexed"
             return {"index": entry.id, "error": f"{path} is not indexed in {entry.id}"}
@@ -397,17 +505,36 @@ def file_outline(index: str, path: str) -> dict:
         span["items"] = len(out["items"])
         return out
 
-    return _call_index("file_outline", index, _run, path=path)
+    return await _call_index_async("file_outline", index, _run, path=path)
 
 
 @mcp.tool()
-def get_code(index: str, path: str, start: int, end: int) -> dict:
+async def get_code(index: str, path: str, start: int, end: int) -> dict:
     """Return source lines (or PDF pages, max 20/call) [start, end] (1-based, inclusive)
     of a file inside the required `index` repository."""
 
-    def _run(entry: registry.IndexEntry, _conn, _searcher, span: dict) -> dict:
+    def _run(entry: registry.IndexEntry, conn, _searcher, span: dict) -> dict:
         root = entry.path.resolve()
-        target = (root / path).resolve()
+        raw_clean = (path or "").replace("\\", "/").strip()
+        if ".." in raw_clean.split("/"):
+            span["error"] = "outside_or_missing"
+            return {"index": entry.id, "error": f"path must be a file inside index {entry.id!r}"}
+        display_path = path
+        target = (root / raw_clean.lstrip("/")).resolve()
+        if root not in target.parents or not target.is_file():
+            resolved, candidates = graph.resolve_indexed_path(conn, raw_clean)
+            if resolved is not None:
+                cand_target = (root / resolved).resolve()
+                if root in cand_target.parents and cand_target.is_file():
+                    target = cand_target
+                    display_path = resolved
+            elif candidates:
+                span["error"] = "ambiguous_path"
+                return {
+                    "index": entry.id,
+                    "error": f"{path} matches multiple indexed files in {entry.id}",
+                    "candidates": candidates,
+                }
         if root not in target.parents or not target.is_file():
             span["error"] = "outside_or_missing"
             return {"index": entry.id, "error": f"path must be a file inside index {entry.id!r}"}
@@ -418,7 +545,7 @@ def get_code(index: str, path: str, start: int, end: int) -> dict:
                 return {"index": entry.id, "error": res["error"]}
             out = {
                 "index": entry.id,
-                "file": path,
+                "file": display_path,
                 "unit": "pages",
                 "start": res["start"],
                 "end": res["end"],
@@ -437,18 +564,18 @@ def get_code(index: str, path: str, start: int, end: int) -> dict:
         span["lines"] = max(0, hi - lo + 1)
         return {
             "index": entry.id,
-            "file": path,
+            "file": display_path,
             "start": lo,
             "end": hi,
             "total_lines": len(lines),
             "code": "\n".join(f"{n}: {lines[n - 1]}" for n in range(lo, hi + 1)),
         }
 
-    return _call_index("get_code", index, _run, path=path, start=start, end=end)
+    return await _call_index_async("get_code", index, _run, path=path, start=start, end=end)
 
 
 @mcp.tool()
-def codesearch_stats(index: str) -> dict:
+async def codesearch_stats(index: str) -> dict:
     """Index health for a required `index`: file/node/edge counts, vector coverage, paths, and log file."""
 
     def _run(entry: registry.IndexEntry, conn, _searcher, span: dict) -> dict:
@@ -464,38 +591,41 @@ def codesearch_stats(index: str) -> dict:
         span["nodes"] = st["nodes"]
         return st
 
-    return _call_index("codesearch_stats", index, _run)
+    return await _call_index_async("codesearch_stats", index, _run)
 
 
 @mcp.tool()
-def codesearch_logs(lines: int = 80, index: str | None = None, component: str = "mcp") -> dict:
+async def codesearch_logs(lines: int = 80, index: str | None = None, component: str = "mcp") -> dict:
     """Return the tail of the MCP diagnostic log (timings, fallbacks, stall watchdogs),
     or pass `index` + `component` ('cli'|'web'|'public_api') to inspect an index-local log."""
-    _ensure_log()
-    comp = (component or "mcp").strip().lower()
-    if comp not in _VALID_LOG_COMPONENTS:
-        return {"error": f"invalid component {component!r}; choose from {sorted(_VALID_LOG_COMPONENTS)}"}
+    def _run() -> dict:
+        _ensure_log()
+        comp = (component or "mcp").strip().lower()
+        if comp not in _VALID_LOG_COMPONENTS:
+            return {"error": f"invalid component {component!r}; choose from {sorted(_VALID_LOG_COMPONENTS)}"}
 
-    target_index: str | None = None
-    if index:
-        try:
-            entry = registry.resolve_index(index, extra_specs=_CLI_INDEX_SPECS)
-        except registry.IndexResolutionError as exc:
-            return _index_error_payload(exc, exc.available)
-        target_index = entry.id
-        candidate = entry.data_dir / f"{comp}.log"
-        log_path = candidate if (candidate.is_file() or comp != "mcp") else diag.current_log_path()
-    else:
-        log_path = diag.current_log_path()
+        target_index: str | None = None
+        if index:
+            try:
+                entry = registry.resolve_index(index, extra_specs=_CLI_INDEX_SPECS)
+            except registry.IndexResolutionError as exc:
+                return _index_error_payload(exc, exc.available)
+            target_index = entry.id
+            candidate = entry.data_dir / f"{comp}.log"
+            log_path = candidate if (candidate.is_file() or comp != "mcp") else diag.current_log_path()
+        else:
+            log_path = diag.current_log_path()
 
-    tail = diag.tail_lines(log_path, limit=lines)
-    return {
-        "index": target_index,
-        "component": comp,
-        "log_file": str(log_path or ""),
-        "count": len(tail),
-        "lines": tail,
-    }
+        tail = diag.tail_lines(log_path, limit=lines)
+        return {
+            "index": target_index,
+            "component": comp,
+            "log_file": str(log_path or ""),
+            "count": len(tail),
+            "lines": tail,
+        }
+
+    return await anyio.to_thread.run_sync(_run, limiter=_DIAG_LIMITER)
 
 
 def _resolve_node_id(conn, token: str | int) -> int | None:
@@ -511,7 +641,7 @@ def _resolve_node_id(conn, token: str | int) -> int | None:
 
 
 @mcp.tool()
-def render_code_graph(
+async def render_code_graph(
     index: str,
     symbol: str | int,
     depth: int = 1,
@@ -553,7 +683,7 @@ def render_code_graph(
             return [res, Image(path=res["image_path"])]
         return res
 
-    return _call_index(
+    return await _call_index_async(
         "render_code_graph",
         index,
         _run,
@@ -563,6 +693,65 @@ def render_code_graph(
         edge_kinds=edge_kinds,
         return_image=return_image,
     )
+
+
+@mcp.tool()
+async def refresh_index(
+    index: str,
+    force: bool = False,
+    embed: bool = False,
+    embed_limit: int | None = 500,
+) -> dict:
+    """Incrementally re-scan and update modified files for a required `index` (and optionally embed/pack)."""
+
+    def _run() -> dict:
+        with _trace_tool("refresh_index", index=index, force=force, embed=embed) as span:
+            try:
+                entry = registry.resolve_index(index, extra_specs=_CLI_INDEX_SPECS)
+            except registry.IndexResolutionError as exc:
+                span["error"] = "index_resolve"
+                return _index_error_payload(exc, getattr(exc, "available", None))
+            t0 = time.perf_counter()
+            entry.db_path.parent.mkdir(parents=True, exist_ok=True)
+            conn = db.connect(entry.db_path)
+            try:
+                res = indexer.index(conn, root=entry.path, force=force)
+                out: dict = {
+                    "index": entry.id,
+                    "repo_root": str(entry.path),
+                    "files": res.get("files", 0),
+                    "changed": res.get("changed", 0),
+                    "unchanged": res.get("unchanged", 0),
+                    "removed": res.get("removed", 0),
+                    "edges": res.get("edges", {}),
+                    "problems": res.get("problems", [])[:20],
+                }
+                if embed:
+                    try:
+                        embedder.preflight()
+                        emb_res = embedder.build(conn, limit=embed_limit)
+                        out["embed"] = emb_res
+                        try:
+                            out["pack"] = embedder.pack_vectors(conn)
+                        except Exception as pack_exc:
+                            out["pack_error"] = str(pack_exc)
+                    except Exception as emb_exc:
+                        out["embed_skipped"] = str(emb_exc)
+                cache_key = str(entry.path).lower()
+                with _caches_lock:
+                    vcache = _vector_caches.get(cache_key)
+                    vlock = _vector_locks.get(cache_key)
+                    if vcache is not None and vlock is not None:
+                        with vlock:
+                            vcache.clear()
+                out["seconds"] = round(time.perf_counter() - t0, 3)
+                span["changed"] = out["changed"]
+                span["removed"] = out["removed"]
+                return out
+            finally:
+                conn.close()
+
+    return await anyio.to_thread.run_sync(_run, limiter=_INDEX_LIMITER)
 
 
 def _build_instructions(entries: dict[str, registry.IndexEntry]) -> str:
@@ -577,23 +766,28 @@ def _build_instructions(entries: dict[str, registry.IndexEntry]) -> str:
 
 
 def run(index_specs: list[str] | None = None) -> None:
-    global _CLI_INDEX_SPECS
-    _CLI_INDEX_SPECS = list(index_specs or [])
-    log = _ensure_log()
-    entries = registry.all_entries(extra_specs=_CLI_INDEX_SPECS)
-    instr = _build_instructions(entries)
-    mcp.instructions = instr
-    if getattr(mcp, "_mcp_server", None) is not None:
-        mcp._mcp_server.instructions = instr
-    log.info(
-        "MCP_BOOT pid=%d registry=%s indexes=%s log=%s",
-        os.getpid(),
-        registry.registry_path(),
-        sorted(entries),
-        diag.current_log_path(),
-    )
-    diag.flush()
-    mcp.run()
+    try:
+        global _CLI_INDEX_SPECS
+        _CLI_INDEX_SPECS = list(index_specs or [])
+        log = _ensure_log()
+        entries = registry.all_entries(extra_specs=_CLI_INDEX_SPECS)
+        instr = _build_instructions(entries)
+        mcp.instructions = instr
+        if getattr(mcp, "_mcp_server", None) is not None:
+            mcp._mcp_server.instructions = instr
+        log.info(
+            "MCP_BOOT pid=%d registry=%s indexes=%s log=%s",
+            os.getpid(),
+            registry.registry_path(),
+            sorted(entries),
+            diag.current_log_path(),
+        )
+        diag.flush()
+        mcp.run()
+    except BaseException as exc:
+        if not isinstance(exc, (KeyboardInterrupt, SystemExit)):
+            _log_boot_crash("MCP_BOOT_CRASH", exc)
+        raise
 
 
 if __name__ == "__main__":

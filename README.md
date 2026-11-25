@@ -96,12 +96,38 @@ codesearch refs UserSession
 codesearch outline src/server.py
 ```
 
-### 4. Launch the Web UI
+### 4. Launch the Web UI (Instant Start + Background Indexing)
 
 ```bash
-codesearch serve --port 5003
+# Start the Web UI immediately on http://127.0.0.1:5002 (optional: --bg-index refreshes the index in a background thread)
+codesearch serve --port 5002 --bg-index
 ```
-Open `http://localhost:5003` to explore code visually with an interactive search bar and canvas graph.
+Open `http://127.0.0.1:5002` to search and inspect your workspace visually.
+
+#### Idiot-Proof Guide to the Web UI
+If you have never used `codesearch` before, here is every control on the screen and how to read it:
+
+1. **Top Bar**: Shows which **Index** you are browsing (`files`, `nodes`, `edges`, active embedding coverage %, and an amber warning badge if old unused model vectors are taking up disk space — clean them anytime with `codesearch embed --prune-stale`).
+2. **Inspected File (Searchable Picker)**: Click into the file box and type any part of a filename or folder (e.g. `fear`, `time`, `.py`). Use `ArrowUp` / `ArrowDown` and `Enter` (or click) to open that file in the right-hand inspector.
+3. **Query Box (`/` shortcut to focus)**:
+   - Type **exact words** (e.g. `resolve_guess_time`) or a **plain-English sentence** (e.g. `how does the player guess the time of day`).
+   - Use **`ArrowUp` / `ArrowDown`** right inside the query box to step through results `#1`, `#2`, `#3` and watch the source code and graph jump automatically.
+4. **Filters & Search Options (click to expand)**:
+   - **Vector Part**: Narrow search to `comment` (docstrings & prose), `function` (full function bodies), `function_name` (symbol names), or `filename` (file paths).
+   - **Path Prefix / Exclude Path**: Scope to a folder (`engine/`) or hide noisy folders (`tests/, archive/`).
+   - **Must terms (AND)** / **Should terms (OR)** / **Exclude terms (NOT)**: Explicit boolean filters (comma-separated). Use **Must** when a word *must* appear, **Should** for synonyms (`guess, estimate`), and **Exclude** to ban unwanted terms (`mock, deprecated`).
+   - **Search mode toggles**:
+     - Default (**Hybrid RRF**): Runs both Keyword (FTS5) and Semantic (Vectors) and fuses them. If a long natural-language query (>= 3 words) gets 0 exact `AND` keyword hits (e.g. due to a typo or filler word), it automatically falls back to a soft BM25 `OR` keyword search unless `strict keyword` or `Must terms` is set.
+     - **`strict keyword`**: Only return hits that actually match your keyword/Must terms.
+     - **`keyword only`**: Skip vectors completely for instant literal/FTS5 search.
+     - **`neural rerank`**: Re-score top candidates with a local cross-encoder reranker (`Qwen3-Reranker-0.6B`) if running.
+5. **Reading the Match Badges (Why Did This Result Show Up?)**:
+   - **Green pill (`Keyword #14` vs muted `Keyword no match`)**: Whether SQLite FTS5 keyword search matched this node (FTS5 searches names, paths, signatures, docstrings, AND full code bodies).
+   - **Blue pill (`Semantic 78% Code 78% (#1) · Symbol 76% (#14) · Doc 70% (#22)`)**: Whether vector search matched it, its best cosine similarity %, and which vector parts (`Code` = full body, `Symbol` = name, `Doc` = docstring/prose, `File` = path) fired.
+   - **Selected Hit Banner (top of right pane)**: Side-by-side **Keyword Match (FTS5)** box (with `✓` / `✗` per query word) and **Semantic Match (Vectors)** box showing the exact embedded text snippets that produced each vector score.
+6. **Right-Hand Inspector & Bottom Graph**:
+   - Drag the **vertical splitter** between left and right columns, or the **horizontal splitter** above the graph (or click **`▼ Graph`** to collapse the graph and maximize the results list).
+   - For long files (> 2,000 lines), use the **Source Window Bar** (`← Prev lines`, `Next lines →`, `Go to line: [L#] [Jump]`) above the code viewer.
 
 ---
 

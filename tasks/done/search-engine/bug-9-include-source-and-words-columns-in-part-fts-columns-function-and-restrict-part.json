@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "id": "bug-9",
+  "kind": "bug",
+  "number": 9,
+  "title": "Include source and words columns in PART_FTS_COLUMNS['function'] and restrict PART_KINDS",
+  "status": "done",
+  "priority": "high",
+  "area": "search-engine",
+  "tags": [
+    "fts5",
+    "function-part",
+    "search-engine"
+  ],
+  "created": "2026-11-24",
+  "updated": "2026-11-25",
+  "horizon": "now",
+  "effort": "",
+  "goal": "",
+  "relations": {
+    "blocks": [],
+    "blocked_by": [],
+    "depends_on": [],
+    "related": [],
+    "parent": null,
+    "children": [],
+    "supersedes": [],
+    "superseded_by": [],
+    "invalidates": [],
+    "invalidated_by": []
+  },
+  "sections": {
+    "what": "Update PART_FTS_COLUMNS['function'] from ('signature',) to ('signature', 'source', 'words') and add PART_KINDS['function'] = ('function', 'method', 'class', 'block') so --part function searches code bodies as documented.",
+    "why": "Searching with part='function' currently restricts FTS5 MATCH to signature only, returning 0 keyword hits for any symbol, call, or string inside a function body and breaking strict=True body searches.",
+    "how": "Update PART_FTS_COLUMNS['function'] to ('signature', 'source', 'words') and add PART_KINDS['function'] = ('function', 'method', 'class', 'block') in src/codesearch/search.py.",
+    "verify": "C:\\ProgramData\\miniconda3\\python.exe -m pytest F:\\AI\\codesearch\\tests\\test_codesearch_db.py -k part_function -q",
+    "acceptance": [
+      {
+        "text": "PART_FTS_COLUMNS['function'] searches signature, source, and words columns instead of signature alone",
+        "done": true
+      },
+      {
+        "text": "PART_KINDS['function'] restricts keyword hits to function, method, class, and block kinds so prose sections are excluded",
+        "done": true
+      },
+      {
+        "text": "Unit tests verify body identifier and camelCase/snake_case matching with part='function' and strict=True",
+        "done": true
+      }
+    ],
+    "files": [
+      "src/codesearch/search.py",
+      "tests/test_codesearch_db.py"
+    ],
+    "custom": {}
+  },
+  "links": {
+    "wiki": [],
+    "docs": [],
+    "commits": [],
+    "urls": []
+  },
+  "evidence": [
+    "pytest F:\\AI\\codesearch\\tests: 72 passed"
+  ],
+  "invalidation": null,
+  "extra": {},
+  "history": [
+    {
+      "from": "todo",
+      "to": "done",
+      "at": "2026-11-25T10:26:13Z",
+      "reason": "Implemented and verified"
+    }
+  ]
+}

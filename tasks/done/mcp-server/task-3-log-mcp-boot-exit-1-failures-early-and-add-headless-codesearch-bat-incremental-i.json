@@ -4,7 +4,7 @@
   "kind": "task",
   "number": 3,
   "title": "Log MCP boot exit-1 failures early and add headless codesearch.bat / incremental index tool",
-  "status": "todo",
+  "status": "done",
   "priority": "medium",
   "area": "mcp-server",
   "tags": [
@@ -14,7 +14,7 @@
     "indexing"
   ],
   "created": "2026-11-14",
-  "updated": "2026-11-14",
+  "updated": "2026-11-25",
   "horizon": "next",
   "effort": "s",
   "goal": "Make MCP crashes diagnosable and align CLI/MCP indexing entrypoints with headless agent workflows",
@@ -38,15 +38,15 @@
     "acceptance": [
       {
         "text": "MCP server startup/import exceptions are written cleanly to ~/.codesearch/mcp.log (or boot error log) instead of vanishing on exit status 1",
-        "done": false
+        "done": true
       },
       {
         "text": "A lightweight headless codesearch.bat / CLI entrypoint runs index without forcing CUDA image sidecar startup or web UI serve+pause",
-        "done": false
+        "done": true
       },
       {
         "text": "An optional MCP tool (or index freshness flag in search_code/codesearch_stats) lets agents trigger or request incremental indexing on modified files without shelling out to missing batch wrappers",
-        "done": false
+        "done": true
       }
     ],
     "files": [
@@ -62,7 +62,17 @@
     "commits": [],
     "urls": []
   },
-  "evidence": [],
+  "evidence": [
+    "pytest F:\\AI\\codesearch\\tests: 72 passed"
+  ],
   "invalidation": null,
-  "extra": {}
+  "extra": {},
+  "history": [
+    {
+      "from": "todo",
+      "to": "done",
+      "at": "2026-11-25T10:26:13Z",
+      "reason": "Implemented and verified"
+    }
+  ]
 }

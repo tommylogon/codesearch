@@ -4,7 +4,7 @@
   "kind": "task",
   "number": 1,
   "title": "Understand taskweave JSON relation edges and downrank terminal tasks",
-  "status": "todo",
+  "status": "done",
   "priority": "high",
   "area": "search-engine",
   "tags": [
@@ -13,7 +13,7 @@
     "search-ranking"
   ],
   "created": "2026-11-13",
-  "updated": "2026-11-17",
+  "updated": "2026-11-25",
   "horizon": "next",
   "effort": "",
   "goal": "",
@@ -40,15 +40,15 @@
     "acceptance": [
       {
         "text": "Extract taskweave relation arrays as cross-task CONNECTS_TO/REF edges in json_parser.py",
-        "done": false
+        "done": true
       },
       {
         "text": "Downrank superseded and cancelled task JSON nodes in default search ranking",
-        "done": false
+        "done": true
       },
       {
         "text": "Add unit tests covering relation edge extraction and terminal task ranking",
-        "done": false
+        "done": true
       }
     ],
     "files": [
@@ -64,7 +64,17 @@
     "commits": [],
     "urls": []
   },
-  "evidence": [],
+  "evidence": [
+    "pytest F:\\AI\\codesearch\\tests: 72 passed"
+  ],
   "invalidation": null,
-  "extra": {}
+  "extra": {},
+  "history": [
+    {
+      "from": "todo",
+      "to": "done",
+      "at": "2026-11-25T10:26:13Z",
+      "reason": "Implemented and verified"
+    }
+  ]
 }

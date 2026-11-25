@@ -30,7 +30,7 @@ def candidate_document_text(node: dict[str, Any], max_chars: int | None = None) 
     header = " | ".join(p for p in header_parts if p)
     body_parts = [
         str(node.get("signature") or "").strip(),
-        str(node.get("doc") or "").strip(),
+        str(node.get("docstring") or node.get("doc") or "").strip(),
         str(node.get("source") or "").strip(),
     ]
     body = "\n".join(p for p in body_parts if p)

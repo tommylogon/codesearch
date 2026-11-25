@@ -16,9 +16,10 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from fnmatch import fnmatch
 from pathlib import Path
+from urllib.parse import unquote
 
 from . import config, db, embedder
-from .parsers import csv_parser, html_parser, js_bridge, json_parser, md_parser, pdf_parser, py_parser
+from .parsers import character_card, csv_parser, html_parser, js_bridge, json_parser, md_parser, pdf_parser, py_parser, subtitle_parser
 
 RESOLVED_KINDS = ("CALLS", "REFERENCES", "IMPORTS", "INHERITS", "LINKS_TO", "CONNECTS_TO")
 JS_BATCH = 150
@@ -41,7 +42,7 @@ def _lang_family(lang: str) -> str:
 
 
 # --------------------------------------------------------------------------- scan
-def scan(root: Path) -> tuple[list[dict], dict]:
+def scan(root: Path, progress=lambda msg: None) -> tuple[list[dict], dict]:
     """Walk the repo. Returns (files, skipped) where skipped counts why files were left out."""
     files: list[dict] = []
     skipped = defaultdict(int)
@@ -81,6 +82,8 @@ def scan(root: Path) -> tuple[list[dict], dict]:
                 continue
             files.append({"rel": rel, "path": full, "language": lang,
                           "mtime": st.st_mtime, "size": st.st_size})
+            if len(files) % 1500 == 0:
+                progress(f"  [scan] discovered {len(files)} files so far (dir: {rel_dir}) ...")
     return files, dict(skipped)
 
 
@@ -119,13 +122,19 @@ def _parse_files(changed: list[dict], progress=lambda msg: None) -> tuple[dict[s
     html_scripts: dict[str, list[dict]] = {}
     t0 = time.time()
     for i, f in enumerate(changed, 1):
+        f_t0 = time.time()
         text, lang, rel = f["text"], f["language"], f["rel"]
+        if len(changed) <= 250 or i % 25 == 0 or i == len(changed):
+            progress(f"  [parse {i}/{len(changed)}] {rel} ({lang}, {len(text):,} chars)")
         if lang == "python":
             parsed[rel] = py_parser.parse(text, rel)
         elif lang == "markdown":
             parsed[rel] = md_parser.parse(text, rel)
         elif lang == "text":
-            parsed[rel] = md_parser.parse_text(text)
+            if rel.lower().endswith((".srt", ".vtt")) or text.lstrip().startswith("WEBVTT"):
+                parsed[rel] = subtitle_parser.parse(text, rel)
+            else:
+                parsed[rel] = md_parser.parse_text(text)
         elif lang == "json":
             parsed[rel] = json_parser.parse(text, rel)
         elif lang == "csv":
@@ -143,13 +152,22 @@ def _parse_files(changed: list[dict], progress=lambda msg: None) -> tuple[dict[s
             f["lines"] = res.get("page_count", 0)
             parsed[rel] = res
         elif lang == "image":
-            parsed[rel] = {"file_doc": "", "nodes": [], "refs": []}
-        if i % 500 == 0:
-            rate = i / max(time.time() - t0, 1e-6)
-            progress(f"  parsing: {i}/{len(changed)} files ({rate:.0f}/s)")
+            card_res = character_card.parse_png_card(f["path"], rel)
+            if card_res is not None:
+                parsed[rel] = card_res
+            else:
+                parsed[rel] = {"file_doc": "", "nodes": [], "refs": []}
+        f_ms = (time.time() - f_t0) * 1000.0
+        if f_ms >= 250.0:
+            n_cnt = len((parsed.get(rel) or {}).get("nodes") or ())
+            progress(f"    -> parsed {rel} in {f_ms:.0f}ms ({n_cnt} nodes)")
     results: dict[str, dict] = {}
+    if js_jobs:
+        progress(f"  [parse:js] running Acorn AST bridge on {len(js_jobs)} JS/TS script(s) ...")
     for i in range(0, len(js_jobs), JS_BATCH):
-        results.update(js_bridge.parse_batch(js_jobs[i:i + JS_BATCH]))
+        batch = js_jobs[i:i + JS_BATCH]
+        results.update(js_bridge.parse_batch(batch))
+        progress(f"  [parse:js] completed {min(i + JS_BATCH, len(js_jobs))}/{len(js_jobs)} JS/TS script(s)")
     for f in changed:
         rel, lang = f["rel"], f["language"]
         if lang in ("typescript", "javascript"):
@@ -307,7 +325,7 @@ def _insert_file(conn: sqlite3.Connection, f: dict, parsed: dict, progress=lambd
 
 
 # --------------------------------------------------------------------------- resolve
-def resolve(conn: sqlite3.Connection) -> dict:
+def resolve(conn: sqlite3.Connection, root: Path | None = None) -> dict:
     """Rebuild every resolved edge from the refs table."""
     conn.execute("DELETE FROM edges WHERE kind IN (%s)" % ",".join("?" * len(RESOLVED_KINDS)),
                  RESOLVED_KINDS)
@@ -369,8 +387,9 @@ def resolve(conn: sqlite3.Connection) -> dict:
                 by_qname[r["qualified_name"]] = r["id"]
 
     # JSON records are link targets: a `target`/`way_id`/`area_from` value names a record
-    # in the same file. Index them by display name and by the last segment of their path.
+    # in the same file, while `task:*` qualifiers resolve taskweave task records across files.
     record_by_file: dict[int, dict[str, list[int]]] = defaultdict(lambda: defaultdict(list))
+    task_record_by_id: dict[str, list[int]] = defaultdict(list)
     if "CONNECTS_TO" in ref_kinds:
         connect_files = sorted({
             node_file[r["source_id"]] for r in refs
@@ -383,6 +402,35 @@ def resolve(conn: sqlite3.Connection) -> dict:
             for k in keys:
                 if k:
                     record_by_file[r["file_id"]][k].append(r["id"])
+        has_task_connects = any(
+            r["kind"] == "CONNECTS_TO" and (r["qualifier"] or "").startswith("task:")
+            for r in refs
+        )
+        if has_task_connects:
+            for r in conn.execute(
+                "SELECT id, name FROM nodes WHERE kind = 'record' AND signature LIKE 'task [%'"
+            ):
+                k = (r["name"] or "").strip().lower()
+                if k:
+                    task_record_by_id[k].append(int(r["id"]))
+
+    def _ent_key(text: str) -> str:
+        return re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
+
+    entity_to_file: dict[str, int] = {}
+    if any(r["kind"] == "LINKS_TO" and r["qualifier"] == "entity" for r in refs):
+        for rel, fid in file_by_rel.items():
+            base = posixpath.basename(rel).lower()
+            if base in ("profile.md", "index.md", "readme.md") and "/" in rel:
+                k = _ent_key(posixpath.basename(posixpath.dirname(rel)))
+            elif not rel.lower().startswith("scenes/"):
+                k = _ent_key(posixpath.splitext(base)[0])
+            else:
+                continue
+            if len(k) >= 3 and k not in entity_to_file:
+                entity_to_file[k] = fid
+
+    root_posix = Path(root or config.REPO_ROOT).resolve().as_posix().rstrip("/").lower()
 
     # Markdown, structured text, and PDF sections can be linked by heading name or anchor.
     section_by_name: dict[str, list[int]] = defaultdict(list)
@@ -590,17 +638,39 @@ def resolve(conn: sqlite3.Connection) -> dict:
                         ]
                     for sid in hits[:config.MAX_AMBIGUOUS_TARGETS]:
                         emit(src, sid, "LINKS_TO", "section")
+            elif r["qualifier"] == "entity":
+                raw_ent = r["target"]
+                t = entity_to_file.get(_ent_key(raw_ent))
+                if t is None and re.search(r"\s+-\s+|,", raw_ent):
+                    prefix = re.split(r"\s+-\s+|,", raw_ent, 1)[0]
+                    t = entity_to_file.get(_ent_key(prefix))
+                if t is not None and t != src_file:
+                    emit(src, file_node[t], "LINKS_TO", "entity")
             else:
-                t = resolve_path(src_rel, r["target"]) if r["target"].startswith(("/", ".")) else None
+                raw_t = r["target"]
+                if raw_t.lower().startswith("file://"):
+                    cand = unquote(re.sub(r"^file://+", "", raw_t, flags=re.IGNORECASE)).replace("\\", "/")
+                    if cand.lower().startswith(root_posix + "/"):
+                        raw_t = cand[len(root_posix) + 1:]
+                    else:
+                        raw_t = cand.lstrip("/")
+                t = file_by_rel.get(raw_t.lstrip("./"))
                 if t is None:
-                    sibling = posixpath.normpath(posixpath.join(posixpath.dirname(src_rel), r["target"]))
+                    t = resolve_path(src_rel, raw_t) if raw_t.startswith(("/", ".")) else None
+                if t is None:
+                    sibling = posixpath.normpath(posixpath.join(posixpath.dirname(src_rel), raw_t))
                     t = file_by_rel.get(sibling)
                 if t is not None:
                     emit(src, file_node[t], "LINKS_TO")
         elif kind == "CONNECTS_TO":
             key = r["target"].strip().lower()
-            for c in record_by_file.get(src_file, {}).get(key, [])[:config.MAX_AMBIGUOUS_TARGETS]:
-                emit(src, c, "CONNECTS_TO", r["qualifier"])
+            qual = r["qualifier"] or ""
+            if qual.startswith("task:"):
+                for c in task_record_by_id.get(key, [])[:config.MAX_AMBIGUOUS_TARGETS]:
+                    emit(src, c, "CONNECTS_TO", qual)
+            else:
+                for c in record_by_file.get(src_file, {}).get(key, [])[:config.MAX_AMBIGUOUS_TARGETS]:
+                    emit(src, c, "CONNECTS_TO", qual)
 
     conn.executemany("INSERT OR IGNORE INTO edges(source_id, target_id, kind, meta) VALUES (?,?,?,?)", out)
     return dict(counts)
@@ -611,12 +681,19 @@ def index(conn: sqlite3.Connection, root: Path | None = None, force: bool = Fals
           progress=lambda msg: None) -> dict:
     root = Path(root or config.REPO_ROOT)
     t0 = time.time()
-    files, skipped = scan(root)
+    progress(f"[index] scanning directory tree: {root} (force={force}) ...")
+    files, skipped = scan(root, progress=progress)
+    t_scan = time.time() - t0
+    progress(f"[index] scan complete in {t_scan:.2f}s: {len(files)} indexable files on disk (skipped={skipped})")
+
+    t_db0 = time.time()
     existing = {r["rel_path"]: r for r in conn.execute("SELECT id, rel_path, hash, mtime FROM files")}
+    progress(f"[index] loaded {len(existing)} existing file records from DB in {time.time() - t_db0:.2f}s")
     on_disk = {f["rel"] for f in files}
 
     removed = [rel for rel in existing if rel not in on_disk]
     for rel in removed:
+        progress(f"  [remove] {rel}")
         db.delete_file(conn, existing[rel]["id"])
 
     changed: list[dict] = []
@@ -631,6 +708,7 @@ def index(conn: sqlite3.Connection, root: Path | None = None, force: bool = Fals
             unchanged += 1
         else:
             todo_read.append(f)
+    progress(f"[index] mtime diff: {len(todo_read)} to hash-check, {unchanged} unchanged by mtime, {len(removed)} removed")
 
     def _read_one(f: dict) -> tuple[dict, str | None]:
         """Return (file, None) or (file, skip-reason)."""
@@ -657,6 +735,7 @@ def index(conn: sqlite3.Connection, root: Path | None = None, force: bool = Fals
                 read += 1
                 if skip:
                     skipped[skip] = skipped.get(skip, 0) + 1
+                    progress(f"  [skip:{skip}] {f['rel']}")
                     continue
                 prev = existing.get(f["rel"])
                 if prev and not force and prev["hash"] == f["hash"]:
@@ -664,31 +743,40 @@ def index(conn: sqlite3.Connection, root: Path | None = None, force: bool = Fals
                     unchanged += 1
                     continue
                 changed.append(f)
-                if read % 250 == 0:
+                if len(todo_read) <= 50 or read % 50 == 0 or read == len(todo_read):
                     rate = read / max(time.time() - t_read, 1e-6)
-                    progress(f"  reading: {read}/{len(todo_read)} files hashed ({rate:.0f}/s)")
+                    progress(f"  [hash] {read}/{len(todo_read)} hashed ({len(changed)} content-changed, {rate:.0f}/s): {f['rel']}")
     progress(f"scan: {len(files)} files, {len(changed)} changed, {unchanged} unchanged, "
              f"{len(removed)} removed, skipped {skipped}")
 
     problems: list[str] = []
     if changed:
         t_parse = time.time()
+        progress(f"[index] parsing {len(changed)} changed file(s) ...")
         parsed, problems = _parse_files(changed, progress)
         for i, f in enumerate(changed, 1):
+            t_f0 = time.time()
             prev = existing.get(f["rel"])
+            p_res = parsed.pop(f["rel"])
+            n_nodes = len(p_res.get("nodes") or ())
+            n_refs = len(p_res.get("refs") or ())
             if prev:
+                if n_nodes >= 1000:
+                    progress(f"  [store {i}/{len(changed)}] replacing old DB rows for {f['rel']} ({n_nodes} new nodes) ...")
                 db.delete_file(conn, prev["id"])
-            _insert_file(conn, f, parsed.pop(f["rel"]), progress=progress)
+            _insert_file(conn, f, p_res, progress=progress)
             f.pop("text", None)
-            if i % 250 == 0:
-                rate = i / max(time.time() - t_parse, 1e-6)
-                progress(f"  storing: {i}/{len(changed)} files ({rate:.0f}/s)")
-        progress(f"parsed and stored {len(changed)} files")
+            dt_ms = (time.time() - t_f0) * 1000.0
+            rate = i / max(time.time() - t_parse, 1e-6)
+            progress(f"  [store {i}/{len(changed)}] {f['rel']} ({f['language']}, {n_nodes} nodes, {n_refs} refs, {dt_ms:.0f}ms, {rate:.1f} files/s)")
+        progress(f"parsed and stored {len(changed)} files in {time.time() - t_parse:.2f}s")
 
     counts = {}
     if changed or removed or force:
-        counts = resolve(conn)
-        progress(f"resolved edges: {counts}")
+        t_res = time.time()
+        progress("[index] resolving cross-file graph edges (CALLS, REFERENCES, IMPORTS, LINKS_TO, CONNECTS_TO) ...")
+        counts = resolve(conn, root=root)
+        progress(f"resolved edges in {time.time() - t_res:.2f}s: {counts}")
         db.bump_vec_generation(conn)
     db.set_meta(conn, "indexed_at", time.strftime("%Y-%m-%dT%H:%M:%S"))
     conn.commit()

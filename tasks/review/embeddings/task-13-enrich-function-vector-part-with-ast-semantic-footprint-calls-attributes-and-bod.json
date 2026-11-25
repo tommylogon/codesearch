@@ -1,0 +1,77 @@
+{
+  "schema_version": 1,
+  "id": "task-13",
+  "kind": "task",
+  "number": 13,
+  "title": "Enrich function vector part with AST semantic footprint (calls, attributes, and body tokens)",
+  "status": "review",
+  "priority": "high",
+  "area": "embeddings",
+  "tags": [
+    "embeddings",
+    "function-part",
+    "semantic-search",
+    "ast-footprint"
+  ],
+  "created": "2026-11-19",
+  "updated": "2026-11-19",
+  "horizon": "now",
+  "effort": "s",
+  "goal": "",
+  "relations": {
+    "blocks": [],
+    "blocked_by": [],
+    "depends_on": [],
+    "related": [
+      "task-8"
+    ],
+    "parent": null,
+    "children": [],
+    "supersedes": [],
+    "superseded_by": [],
+    "invalidates": [],
+    "invalidated_by": []
+  },
+  "sections": {
+    "what": "Include a compact semantic footprint (called functions, read/written attributes, and bounded split body tokens) in part_texts()['function'] in src/codesearch/embedder.py instead of only embedding signature + first docstring line.",
+    "why": "Currently embedder.py line 97 sets out['function'] = f'{sig}\\\\n{doc.splitlines()[0] if doc else \\\"\\\"}'. For functions without docstrings (or with one-line summaries), the function vector carries zero information about what the function actually calls, reads, writes, or dispatches.",
+    "how": "",
+    "verify": "1. Run pytest tests/test_codesearch_db.py -q.\\n2. Re-embed a function without a docstring and verify search_code semantic leg matches queries describing its internal calls and attribute accesses.",
+    "acceptance": [
+      {
+        "text": "part_texts() in src/codesearch/embedder.py enriches out['function'] for function, method, and class nodes with a bounded semantic footprint (called functions, read/written attributes, and/or split source tokens) rather than only signature + first docstring line",
+        "done": true
+      },
+      {
+        "text": "Undocumented functions (such as handle_take_action or route handlers) receive distinct function-part embeddings reflecting their body calls and attribute accesses",
+        "done": true
+      },
+      {
+        "text": "pytest tests/test_codesearch_db.py and embedding coverage checks pass with zero regressions",
+        "done": true
+      }
+    ],
+    "files": [
+      "src/codesearch/embedder.py",
+      "src/codesearch/parsers/py_parser.py",
+      "tests/test_codesearch_db.py"
+    ],
+    "custom": {}
+  },
+  "links": {
+    "wiki": [],
+    "docs": [],
+    "commits": [],
+    "urls": []
+  },
+  "evidence": [],
+  "invalidation": null,
+  "extra": {},
+  "history": [
+    {
+      "from": "todo",
+      "to": "review",
+      "at": "2026-11-19T20:05:41Z"
+    }
+  ]
+}

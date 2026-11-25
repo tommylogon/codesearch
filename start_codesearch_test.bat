@@ -7,6 +7,10 @@ set "SCRIPT_DIR=F:\AI\codesearch"
 set "PY=C:\ProgramData\miniconda3\python.exe"
 set "PYTHONPATH=%SCRIPT_DIR%\src"
 set "CODESEARCH_ROOT=%TARGET_DIR%"
+set "PYTHONUNBUFFERED=1"
+set "CODESEARCH_LOG_STDERR=1"
+set "CODESEARCH_LOG_LEVEL=DEBUG"
+set "CODESEARCH_DEBUG_TIMINGS=1"
 
 echo ============================================================
 echo  codesearch test workbench  -  %TARGET_DIR%

@@ -75,11 +75,53 @@ def _clip(text: str) -> str:
     return text[: config.EMBED_MAX_CHARS]
 
 
+class ContextLimitError(RuntimeError):
+    """Raised when an embedding input exceeds the server's context window."""
+
+
+def _detect_server_context_tokens(endpoint: str | None = None, model: str | None = None) -> int | None:
+    """Query llama-server /props or OpenAI /models for the active model's n_ctx (tokens)."""
+    ep = (endpoint or config.EMBED_ENDPOINT).rstrip("/")
+    base = ep[:-3] if ep.endswith("/v1") else ep
+    try:
+        r = requests.get(f"{base}/props", timeout=2.0)
+        if r.status_code == 200:
+            data = r.json()
+            n_ctx = (
+                data.get("default_generation_settings", {}).get("n_ctx")
+                or data.get("n_ctx")
+                or data.get("n_ctx_train")
+            )
+            if isinstance(n_ctx, int) and n_ctx > 0:
+                return n_ctx
+    except Exception:
+        pass
+    try:
+        r = requests.get(f"{ep}/models", timeout=2.0)
+        if r.status_code == 200:
+            target = model or config.EMBED_MODEL
+            for m in r.json().get("data", []):
+                if m.get("id") == target:
+                    meta = m.get("meta") or {}
+                    n_ctx = (
+                        m.get("n_ctx")
+                        or m.get("context_length")
+                        or m.get("max_context_length")
+                        or meta.get("n_ctx_train")
+                    )
+                    if isinstance(n_ctx, int) and n_ctx > 0:
+                        return n_ctx
+    except Exception:
+        pass
+    return None
+
+
 def part_texts(node: sqlite3.Row) -> dict[str, str]:
     """The text each part embeds for one node. Absent part == nothing worth embedding."""
     kind = node["kind"]
     out: dict[str, str] = {}
     name, qname, sig, doc = node["name"], node["qualified_name"], node["signature"], node["docstring"]
+    source = (node["source"] or "").strip() if "source" in node.keys() else ""
     if kind == "file":
         out["filename"] = f"{node['rel_path']}\n{doc}".strip()
         return out
@@ -94,16 +136,49 @@ def part_texts(node: sqlite3.Row) -> dict[str, str]:
         local = qname.split("::", 1)[1] if "::" in qname else name
         out["function_name"] = f"{local} {split_words(local)}".strip()
     if kind in ("function", "method", "class"):
-        out["function"] = f"{sig}\n{doc.splitlines()[0] if doc else ''}".strip()
+        if source:
+            # Embed the actual implementation body (with signature/docstring context).
+            base = (f"{sig}\n{source}".strip()
+                    if (sig and not source.lstrip().startswith(sig.strip()[:24]))
+                    else source)
+            if len(base) > config.EMBED_MAX_CHARS:
+                # Preserve distinct split identifiers from the full body so late symbols
+                # are not completely lost when _clip() trims to the context window.
+                seen_toks: set[str] = set()
+                uniq_toks: list[str] = []
+                for tok in split_words(source).split():
+                    if len(tok) > 2 and tok not in seen_toks:
+                        seen_toks.add(tok)
+                        uniq_toks.append(tok)
+                        if len(uniq_toks) >= 80:
+                            break
+                footprint = " ".join(uniq_toks)
+                budget = max(256, config.EMBED_MAX_CHARS - len(footprint) - 20)
+                out["function"] = f"{base[:budget]}\n# tokens: {footprint}".strip()
+            else:
+                out["function"] = base
+        else:
+            out["function"] = f"{sig}\n{doc.splitlines()[0] if doc else ''}".strip()
     if kind == "section":
         local = qname.split("::", 1)[1] if "::" in qname else name
-        out["function_name"] = local.replace("::", " > ")
+        breadcrumb = local.replace("::", " > ")
+        rel_path = ""
+        try:
+            rel_path = str(node["rel_path"] or "").strip()
+        except (KeyError, IndexError, TypeError):
+            rel_path = ""
+        if not rel_path and "::" in qname:
+            rel_path = qname.split("::", 1)[0].strip()
+        full_crumb = f"{rel_path} > {breadcrumb}" if (rel_path and breadcrumb) else (breadcrumb or rel_path or name)
+        out["function_name"] = breadcrumb
         if doc:
-            out["comment"] = f"{name}\n{doc}"
+            out["comment"] = f"{full_crumb}\n{doc}"
     elif doc:
         out["comment"] = doc
-    if kind == "block" and node["source"]:
-        out["function"] = f"{sig}\n{node['source']}"
+    if kind == "block" and source:
+        if name:
+            out["function_name"] = f"{name} {split_words(name)}".strip()
+        out["function"] = f"{sig}\n{source}".strip()
     return {k: v for k, v in out.items() if v and v.strip()}
 
 
@@ -181,14 +256,19 @@ def embed_texts(texts: list[str], timeout: int | float | tuple[float, float] | N
                 embed_texts(clipped[:mid], timeout=timeout, endpoint=endpoint, model=model, max_errors=max_errors),
                 embed_texts(clipped[mid:], timeout=timeout, endpoint=endpoint, model=model, max_errors=max_errors),
             ])
-        if len(clipped) == 1 and _is_context_limit_error(resp) and len(clipped[0]) > 256:
-            new_len = max(256, int(len(clipped[0]) * 0.6))
-            if new_len < len(clipped[0]):
-                _log.warning("EMBED_CONTEXT_TRIM url=%s status=%d chars=%d->%d ms=%.1f",
-                             url, resp.status_code, len(clipped[0]), new_len, dt_ms)
-                clipped = [clipped[0][:new_len]]
-                attempt += 1
-                continue
+        if len(clipped) == 1 and _is_context_limit_error(resp):
+            snippet = clipped[0][:160].replace("\n", " ")
+            detail = (resp.text or "").strip()[:240]
+            _log.error(
+                "EMBED_CONTEXT_LIMIT url=%s model=%s status=%d chars=%d detail=%s snippet=%r",
+                url, payload_model, resp.status_code, len(clipped[0]), detail, snippet,
+            )
+            raise ContextLimitError(
+                f"Embedding input exceeded server context size ({len(clipped[0])} chars, "
+                f"HTTP {resp.status_code} from {url} model={payload_model}): {detail}. "
+                f"Increase server --ctx-size / --ubatch-size or lower CODESEARCH_EMBED_MAX_CHARS "
+                f"(currently {config.EMBED_MAX_CHARS}). Snippet: {snippet!r}"
+            )
         _log.warning("EMBED_HTTP_ERR url=%s status=%d attempt=%d ms=%.1f body=%s",
                      url, resp.status_code, attempt + 1, dt_ms, (resp.text or "")[:160])
         attempt += 1
@@ -202,7 +282,7 @@ def embed_texts(texts: list[str], timeout: int | float | tuple[float, float] | N
     return np.empty((0, 0), dtype=np.float32)
 
 
-def embed_query(query: str) -> np.ndarray:
+def embed_query(query: str, model: str | None = None) -> np.ndarray:
     """Embed a search query, applying config.EMBED_QUERY_INSTRUCTION when configured."""
     prefix = config.EMBED_QUERY_INSTRUCTION
     if prefix:
@@ -211,15 +291,16 @@ def embed_query(query: str) -> np.ndarray:
         text = f"{query}"
     t0 = time.perf_counter()
     timeout = (config.EMBED_CONNECT_TIMEOUT, config.EMBED_QUERY_TIMEOUT)
+    target_model = model or config.EMBED_MODEL
     try:
-        vec = embed_texts([text], timeout=timeout, max_errors=1)[0]
+        vec = embed_texts([text], timeout=timeout, model=target_model, max_errors=1)[0]
         _log.debug("EMBED_QUERY ok ep=%s model=%s chars=%d dim=%d ms=%.1f q=%r",
-                   config.EMBED_ENDPOINT, config.EMBED_MODEL, len(text), int(vec.shape[0]),
+                   config.EMBED_ENDPOINT, target_model, len(text), int(vec.shape[0]),
                    (time.perf_counter() - t0) * 1000.0, query[:80])
         return vec
     except Exception as exc:
         _log.warning("EMBED_QUERY_FAIL ep=%s model=%s chars=%d ms=%.1f q=%r err=%s",
-                     config.EMBED_ENDPOINT, config.EMBED_MODEL, len(text),
+                     config.EMBED_ENDPOINT, target_model, len(text),
                      (time.perf_counter() - t0) * 1000.0, query[:80], exc)
         raise
 
@@ -399,12 +480,13 @@ def build(conn: sqlite3.Connection, progress=_default_progress, limit: int | Non
         rows = conn.execute(
             "SELECT n.id, n.kind, n.name, n.qualified_name, n.signature, n.docstring, n.source, f.rel_path "
             "FROM nodes n JOIN files f ON f.id = n.file_id "
-            "WHERE f.rel_path = ? OR f.rel_path LIKE ?",
+            "WHERE (f.rel_path = ? OR f.rel_path LIKE ?) AND n.kind NOT IN ('record', 'tag')",
             (prefix, prefix + "/%")).fetchall()
     else:
         rows = conn.execute(
             "SELECT n.id, n.kind, n.name, n.qualified_name, n.signature, n.docstring, n.source, f.rel_path "
-            "FROM nodes n JOIN files f ON f.id = n.file_id").fetchall()
+            "FROM nodes n JOIN files f ON f.id = n.file_id "
+            "WHERE n.kind NOT IN ('record', 'tag')").fetchall()
     rows = sorted(rows, key=lambda r: (_path_tier(r["rel_path"]), r["rel_path"], r["id"]))
     pending: dict[tuple[str, int], str] = {}
     part_rows: list[tuple] = []
@@ -427,6 +509,24 @@ def build(conn: sqlite3.Connection, progress=_default_progress, limit: int | Non
     if todo:
         try:
             preflight()
+            n_ctx = _detect_server_context_tokens()
+            if n_ctx is not None:
+                # Conservative ~2.5 chars/token budget for dense code so we warn up front if texts exceed n_ctx.
+                est_max_chars = int(n_ctx * 2.5)
+                if config.EMBED_MAX_CHARS > est_max_chars:
+                    progress(
+                        f"  [context] server n_ctx={n_ctx} tokens (~{est_max_chars:,} code chars); "
+                        f"capping effective EMBED_MAX_CHARS from {config.EMBED_MAX_CHARS:,} -> {est_max_chars:,} for this run"
+                    )
+                    config.EMBED_MAX_CHARS = est_max_chars
+                else:
+                    progress(f"  [context] server n_ctx={n_ctx} tokens (EMBED_MAX_CHARS={config.EMBED_MAX_CHARS:,})")
+                oversized = sum(1 for _, t in todo if len(t) > config.EMBED_MAX_CHARS)
+                if oversized:
+                    progress(
+                        f"  [context] WARNING: {oversized} text(s) exceed {config.EMBED_MAX_CHARS:,} chars "
+                        f"and will be clipped to fit n_ctx={n_ctx} tokens"
+                    )
         except RuntimeError as exc:
             # The text model being down must not block the image index: they are separate
             # models in separate spaces, and the image sidecar can still be serving.
@@ -445,31 +545,43 @@ def build(conn: sqlite3.Connection, progress=_default_progress, limit: int | Non
     # committed from this thread only, in completion order, so a kill costs a few batches.
     wave_size = max(workers * 4, 16)
     n_done = 0
+    context_error: str | None = None
     with ThreadPoolExecutor(max_workers=workers) as pool:
         for wave_start in range(0, len(batches), wave_size):
             futures = [pool.submit(run, b) for b in batches[wave_start:wave_start + wave_size]]
-            for fut in as_completed(futures):
-                batch, vecs = fut.result()
-                n_done += 1
-                conn.executemany(
-                    "INSERT OR REPLACE INTO vec_cache(part, hash, model, dim, vec) VALUES (?,?,?,?,?)",
-                    [(k[0], k[1], config.EMBED_MODEL, int(vecs.shape[1]), vecs[j].tobytes())
-                     for j, (k, _) in enumerate(batch)],
-                )
-                conn.commit()
-                done += len(batch)
-                if n_done % 4 == 0 or n_done == len(batches):
-                    elapsed = max(time.time() - start, 1e-6)
-                    rate = done / elapsed
-                    eta = (len(todo) - done) / max(rate, 1e-6)
-                    progress(f"  text {done}/{len(todo)} embedded ({rate:.1f}/s, eta {eta/60:.1f}m)")
+            try:
+                for fut in as_completed(futures):
+                    batch, vecs = fut.result()
+                    n_done += 1
+                    conn.executemany(
+                        "INSERT OR REPLACE INTO vec_cache(part, hash, model, dim, vec) VALUES (?,?,?,?,?)",
+                        [(k[0], k[1], config.EMBED_MODEL, int(vecs.shape[1]), vecs[j].tobytes())
+                         for j, (k, _) in enumerate(batch)],
+                    )
+                    conn.commit()
+                    done += len(batch)
+                    if n_done % 4 == 0 or n_done == len(batches):
+                        elapsed = max(time.time() - start, 1e-6)
+                        rate = done / elapsed
+                        eta = (len(todo) - done) / max(rate, 1e-6)
+                        progress(f"  text {done}/{len(todo)} embedded ({rate:.1f}/s, eta {eta/60:.1f}m)")
+            except ContextLimitError as exc:
+                for f in futures:
+                    f.cancel()
+                context_error = str(exc)
+                progress(f"\n  [STOPPED - CONTEXT LIMIT] {context_error}\n")
+                break
     if done:
         db.bump_vec_generation(conn)
+        db.set_meta(conn, "embed_model", config.EMBED_MODEL)
     conn.commit()
     out = {"texts": len(pending), "embedded": done, "cached": already}
+    if context_error:
+        out["context_limit_error"] = context_error
+        return out
     if images:
         out.update(_build_images(conn, progress, limit, prefix))
-    packed = pack_vectors(conn)
+    packed = pack_vectors(conn, progress=progress)
     if packed:
         out["packed"] = packed
     return out
@@ -640,6 +752,88 @@ def _load_pack(pack_dir: Path, part: str, model: str, sig: dict) -> tuple[np.nda
         return None
 
 
+def _incremental_pack_update(
+    conn: sqlite3.Connection,
+    pack_dir: Path,
+    part: str,
+    model: str,
+    sig: dict,
+) -> tuple[np.ndarray, np.ndarray, int, int] | None:
+    """Reuse existing .npy pack on disk and fetch only newly added node_ids from SQLite."""
+    meta_path, ids_path, vecs_path = _pack_paths(pack_dir, part, model)
+    if not (meta_path.is_file() and ids_path.is_file() and vecs_path.is_file()):
+        return None
+    try:
+        old_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        # If vec_cache itself grew/changed in place (not just new node_ids), fall back to full SQL reload
+        # so overwritten vectors for existing node_ids are never kept stale.
+        if old_meta.get("vc_max") != sig.get("vc_max") and old_meta.get("np_max") == sig.get("np_max"):
+            return None
+        old_ids = np.load(ids_path, allow_pickle=False)
+        old_mat = np.load(vecs_path, allow_pickle=False)
+        if (
+            old_ids.ndim != 1
+            or old_mat.ndim != 2
+            or old_ids.shape[0] != old_mat.shape[0]
+            or old_mat.shape[0] == 0
+            or old_mat.dtype != np.float32
+        ):
+            return None
+        dim = int(old_mat.shape[1])
+
+        # Covering-index query: touches ONLY idx_node_parts_hash and idx_vec_cache_model, zero 4KB BLOB reads.
+        active_rows = conn.execute(
+            "SELECT p.node_id FROM node_parts p "
+            "JOIN vec_cache c ON c.part = p.part AND c.hash = p.hash AND c.model = ? "
+            "WHERE p.part = ?",
+            (model, part),
+        ).fetchall()
+        if not active_rows:
+            return None
+
+        active_arr = np.array([int(r[0]) for r in active_rows], dtype=np.int64)
+        keep_mask = np.isin(old_ids, active_arr)
+        kept_ids = old_ids[keep_mask]
+        kept_mat = old_mat[keep_mask]
+
+        kept_set = {int(x) for x in kept_ids}
+        missing_ids = [int(x) for x in active_arr if int(x) not in kept_set]
+        if len(missing_ids) > 25_000:
+            return None
+
+        new_id_list: list[int] = []
+        new_vecs: list[np.ndarray] = []
+        for start in range(0, len(missing_ids), 500):
+            chunk = missing_ids[start:start + 500]
+            ph = ",".join("?" * len(chunk))
+            rows = conn.execute(
+                f"SELECT p.node_id, c.vec, c.dim FROM node_parts p "
+                f"JOIN vec_cache c ON c.part = p.part AND c.hash = p.hash AND c.model = ? "
+                f"WHERE p.part = ? AND p.node_id IN ({ph})",
+                [model, part, *chunk],
+            ).fetchall()
+            for r in rows:
+                if int(r["dim"]) != dim:
+                    return None
+                new_id_list.append(int(r["node_id"]))
+                new_vecs.append(np.frombuffer(r["vec"], dtype=np.float32, count=dim))
+
+        if new_id_list:
+            new_ids_arr = np.array(new_id_list, dtype=np.int64)
+            new_mat_arr = np.vstack(new_vecs)
+            ids = np.concatenate([kept_ids, new_ids_arr]) if kept_ids.shape[0] else new_ids_arr
+            mat = np.vstack([kept_mat, new_mat_arr]) if kept_mat.shape[0] else new_mat_arr
+        else:
+            ids = kept_ids
+            mat = kept_mat
+
+        _save_pack(pack_dir, part, model, sig, ids, mat)
+        return ids, mat, int(kept_ids.shape[0]), len(new_id_list)
+    except Exception as exc:
+        _log.debug("VEC_PACK_INCR_SKIP part=%s model=%s err=%s", part, model, exc)
+        return None
+
+
 def _save_pack(
     pack_dir: Path,
     part: str,
@@ -676,31 +870,45 @@ def _save_pack(
 
 
 _WARMUP_LOCK = threading.Lock()
-_WARMUP_ACTIVE: set[tuple[str, tuple[str, ...]]] = set()
+_WARMUP_ACTIVE: set[tuple[str, str]] = set()
+_DB_SQL_LOAD_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _get_db_sql_lock(db_key: str) -> threading.Lock:
+    with _WARMUP_LOCK:
+        lock = _DB_SQL_LOAD_LOCKS.get(db_key)
+        if lock is None:
+            lock = threading.Lock()
+            _DB_SQL_LOAD_LOCKS[db_key] = lock
+        return lock
 
 
 def schedule_pack_warmup(db_path: Path, parts: tuple[str, ...], on_done: Any = None) -> bool:
     """Build missing .npy vector packs in a background thread without blocking MainThread."""
-    key = (str(db_path.resolve()), tuple(parts))
+    db_key = str(db_path.resolve())
     with _WARMUP_LOCK:
-        if key in _WARMUP_ACTIVE:
+        todo = tuple(dict.fromkeys(p for p in parts if (db_key, p) not in _WARMUP_ACTIVE))
+        if not todo:
             return False
-        _WARMUP_ACTIVE.add(key)
+        for p in todo:
+            _WARMUP_ACTIVE.add((db_key, p))
 
     def _worker() -> None:
         conn = None
         try:
-            conn = db.connect(db_path)
-            VectorIndex(conn, parts=parts, allow_sql_build=True)
+            with _get_db_sql_lock(db_key):
+                conn = db.connect(db_path)
+                VectorIndex(conn, parts=todo, allow_sql_build=True)
             if on_done is not None:
                 on_done()
         except Exception as exc:
-            _log.warning("VEC_WARMUP_ERR db=%s parts=%s err=%s", db_path, parts, exc)
+            _log.warning("VEC_WARMUP_ERR db=%s parts=%s err=%s", db_path, todo, exc)
         finally:
             if conn is not None:
                 conn.close()
             with _WARMUP_LOCK:
-                _WARMUP_ACTIVE.discard(key)
+                for p in todo:
+                    _WARMUP_ACTIVE.discard((db_key, p))
 
     threading.Thread(target=_worker, name=f"vec-warmup:{db_path.parent.parent.name}", daemon=True).start()
     return True
@@ -713,7 +921,7 @@ class VectorIndex:
     separate ranked lists, never a shared matrix: their dimensions and their spaces differ.
     """
 
-    def __init__(self, conn: sqlite3.Connection, parts: tuple[str, ...] | None = None, *, allow_sql_build: bool = True):
+    def __init__(self, conn: sqlite3.Connection, parts: tuple[str, ...] | None = None, *, model: str | None = None, allow_sql_build: bool = True):
         self.parts: dict[str, dict] = {}
         self.load_stats: dict[str, dict] = {}
         self.missing_packs: list[str] = []
@@ -721,8 +929,22 @@ class VectorIndex:
         pack_dir = _db_pack_dir(conn)
         total_t0 = time.perf_counter()
 
+        text_model = model
+        if text_model is None and "CODESEARCH_EMBED_MODEL" not in os.environ:
+            meta_m = db.get_meta(conn, "embed_model", "")
+            if meta_m:
+                text_model = meta_m
+            else:
+                try:
+                    r = conn.execute("SELECT model FROM vec_cache WHERE model != ? ORDER BY rowid DESC LIMIT 1",
+                                     (config.IMAGE_EMBED_MODEL,)).fetchone()
+                    if r and r[0]:
+                        text_model = r[0]
+                except sqlite3.Error:
+                    pass
+
         for part in target_parts:
-            model = config.model_for_part(part)
+            model = config.IMAGE_EMBED_MODEL if part == config.IMAGE_PART else (text_model or config.model_for_part(part))
             sig_t0 = time.perf_counter()
             sig = _part_signature(conn, part, model)
             sig_ms = (time.perf_counter() - sig_t0) * 1000.0
@@ -751,6 +973,27 @@ class VectorIndex:
                 self.missing_packs.append(part)
                 self.load_stats[part] = {"source": "deferred", "rows": 0, "ms": round(sig_ms, 2), "sig_ms": round(sig_ms, 2)}
                 continue
+
+            if pack_dir is not None:
+                incr = _incremental_pack_update(conn, pack_dir, part, model, sig)
+                if incr is not None:
+                    ids, mat, n_kept, n_added = incr
+                    dt_ms = (time.perf_counter() - part_t0) * 1000.0
+                    self.parts[part] = {"ids": ids, "vectors": mat}
+                    self.load_stats[part] = {
+                        "source": "pack_incremental",
+                        "rows": int(ids.shape[0]),
+                        "reused": n_kept,
+                        "added": n_added,
+                        "dim": int(mat.shape[1]),
+                        "ms": round(sig_ms + dt_ms, 2),
+                        "sig_ms": round(sig_ms, 2),
+                    }
+                    _log.info(
+                        "VEC_LOAD part=%s model=%s source=pack_incremental rows=%d reused=%d added=%d ms=%.1f",
+                        part, model, int(ids.shape[0]), n_kept, n_added, sig_ms + dt_ms,
+                    )
+                    continue
 
             with diag.watch_slow(f"vector_sql_load:{part}", logger=_log):
                 rows = conn.execute(
@@ -809,9 +1052,22 @@ class VectorIndex:
         return [(int(p["ids"][i]), float(scores[i])) for i in idx]
 
 
-def pack_vectors(conn: sqlite3.Connection, parts: tuple[str, ...] | None = None) -> dict[str, dict]:
+def pack_vectors(
+    conn: sqlite3.Connection,
+    parts: tuple[str, ...] | None = None,
+    progress=lambda msg: None,
+) -> dict[str, dict]:
     """Ensure contiguous `.npy` vector packs exist beside the database for active parts."""
     if _db_pack_dir(conn) is None:
         return {}
+    progress("[pack] refreshing contiguous .npy vector packs ...")
     vi = VectorIndex(conn, parts=parts)
+    for part, st in vi.load_stats.items():
+        src = st.get("source", "")
+        rows = st.get("rows", 0)
+        ms = st.get("ms", 0)
+        if src == "pack_incremental":
+            progress(f"  [pack] {part:14}: {rows:,} vectors (incremental: reused {st.get('reused', 0):,}, added {st.get('added', 0):,}, {ms:.0f}ms)")
+        elif rows:
+            progress(f"  [pack] {part:14}: {rows:,} vectors ({src}, {ms:.0f}ms)")
     return vi.load_stats

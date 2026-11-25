@@ -56,6 +56,9 @@ $$\text{RRF Score} = \sum_{m \in \text{Matches}} \frac{\text{Weight}_m}{K + \tex
 
 ### Python (`.py`)
 - **AST Parsing:** Parses full classes, nested methods, standalone functions, global variables, and top-level docstrings.
+- **Full Function-Body Embeddings:** The `function` vector space embeds the signature plus the full implementation body (not just the docstring), while `function_name` embeds the symbol name and `comment` embeds the docstring prose.
+- **Large Function Chunking:** Oversized functions (>= 6,000 chars) are automatically split at clean line boundaries into child `block` nodes (`::part_1`, `::part_2`, ...) linked to their parent function via `DEFINES` and to each other via `CONNECTS_TO` (`next_part`), so long dispatch handlers remain 100% semantically searchable.
+- **Context-Size Awareness:** Before embedding, `codesearch` queries the active embedding server (`/props` or `/models`) for its `n_ctx` token window, warns on oversized inputs, and stops immediately with a clear `ContextLimitError` if any input exceeds the server's context window instead of silently truncating it.
 - **Reference Tracking:** Distinguishes between reading a variable (`[r]`) and writing/assigning to it (`[w]`).
 - **Call Graph:** Resolves method calls across imports, linking caller functions to their exact callee targets.
 

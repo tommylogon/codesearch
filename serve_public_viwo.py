@@ -264,10 +264,14 @@ def api_search():
         kinds = _get_list("kind", "kinds")
         langs = _get_list("lang", "language", "languages")
         prefix = a.get("path") or a.get("prefix") or None
-        if prefix:
-            prefix = prefix.replace("**", "").replace("*", "").rstrip("/")
-            if not prefix:
-                prefix = None
+        not_paths = _get_list("not_path", "not_paths")
+        must_terms = _get_list("must", "must_term", "must_terms")
+        should_terms = _get_list("should", "should_term", "should_terms")
+        not_terms = _get_list("not", "not_term", "not_terms")
+        rerank_raw = a.get("rerank")
+        rerank: bool | None = None
+        if rerank_raw is not None and rerank_raw.strip() != "":
+            rerank = rerank_raw.strip().lower() in ("1", "true", "yes", "on")
 
         part = a.get("part") or None
         after = a.get("after") or None
@@ -285,10 +289,15 @@ def api_search():
                     kinds=kinds,
                     languages=langs,
                     path_prefix=prefix,
+                    not_path=not_paths,
                     part=part,
                     match_all=match_all,
                     strict=strict,
                     semantic=semantic,
+                    rerank=rerank,
+                    must_terms=must_terms,
+                    should_terms=should_terms,
+                    not_terms=not_terms,
                     after=after,
                     before=before,
                 )

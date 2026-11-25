@@ -159,7 +159,7 @@ def api_indexes():
 def api_files():
     _root, conn = _open_context()
     try:
-        limit = max(1, min(int(request.args.get("limit", 300)), 2000))
+        limit = max(1, min(int(request.args.get("limit", 300)), 10000))
         prefix = request.args.get("path", "").strip().replace("\\", "/")
         sql = (
             "SELECT f.id, f.rel_path, f.language, f.lines, "
@@ -168,8 +168,10 @@ def api_files():
         )
         params: list = []
         if prefix:
-            sql += "WHERE f.rel_path LIKE ? "
-            params.append(f"{prefix}%")
+            tokens = [t for t in prefix.split() if t]
+            if tokens:
+                sql += "WHERE " + " AND ".join("f.rel_path LIKE ?" for _ in tokens) + " "
+                params.extend(f"%{t}%" for t in tokens)
         sql += "ORDER BY f.rel_path LIMIT ?"
         params.append(limit)
         rows = conn.execute(sql, params).fetchall()
@@ -233,14 +235,22 @@ def api_search():
         s = _searcher_for(conn, repo_root=repo_root)
         a = request.args
         q = a.get("q", "")
+        must_terms = [t.strip() for t in a.get("must", "").split(",") if t.strip()] or a.getlist("must_term") or None
+        should_terms = [t.strip() for t in a.get("should", "").split(",") if t.strip()] or a.getlist("should_term") or None
+        not_terms = [t.strip() for t in a.get("not", "").split(",") if t.strip()] or a.getlist("not_term") or None
+        not_path = [t.strip() for t in a.get("not_path", "").split(",") if t.strip()] or None
+        rerank_arg = a.get("rerank", "").strip().lower()
+        rerank = True if rerank_arg in ("1", "true") else (False if rerank_arg in ("0", "false") else None)
         try:
             with diag.watch_slow(f"web_search:{q[:40]}", logger=_log):
                 hits = s.search(
                     q, limit=min(int(a.get("limit", 30)), 100),
                     kinds=a.getlist("kind") or None, languages=a.getlist("lang") or None,
-                    path_prefix=a.get("path") or None, part=a.get("part") or None,
+                    path_prefix=a.get("path") or None, not_path=not_path, part=a.get("part") or None,
                     match_all=a.get("any") not in ("1", "true"), strict=a.get("strict") in ("1", "true"),
                     semantic=a.get("semantic", "1") != "0",
+                    must_terms=must_terms, should_terms=should_terms, not_terms=not_terms,
+                    rerank=rerank,
                     after=a.get("after") or None, before=a.get("before") or None)
         except ValueError as exc:
             abort(400, f"Invalid date filter: {exc}")
@@ -378,14 +388,55 @@ def api_open():
     return jsonify({"ok": True, "opened": f"{target}:{line}"})
 
 
-def run(port: int = config.WEB_PORT) -> None:
+def _start_bg_index(*, do_embed: bool = True) -> None:
+    """Run incremental index + embed + vector pack refresh on a background thread while UI serves."""
+    from . import embedder, indexer
+
+    def _worker() -> None:
+        def _progress(msg: str) -> None:
+            print(msg, flush=True)
+
+        conn = None
+        try:
+            conn = _conn()
+            _progress(f"\n[bg-index] starting background index for {config.REPO_ROOT} (UI is already live!) ...")
+            res = indexer.index(conn, progress=_progress)
+            _progress(f"[bg-index] index summary: { {k: v for k, v in res.items() if k != 'problems'} }")
+            if do_embed:
+                try:
+                    embedder.preflight()
+                    _progress("[bg-index] embedding new/changed text chunks ...")
+                    emb_res = embedder.build(conn, progress=_progress)
+                    _progress(f"[bg-index] embed summary: {emb_res}")
+                except RuntimeError as exc:
+                    _progress(f"[bg-index] text embedder offline ({exc}); refreshing vector packs only ...")
+                    embedder.pack_vectors(conn, progress=_progress)
+            else:
+                embedder.pack_vectors(conn, progress=_progress)
+            registry.upsert_entry(config.REPO_ROOT)
+            with _vector_lock:
+                _vector_caches.clear()
+            _progress("[bg-index] background index + vector packs up to date!\n")
+        except Exception as exc:
+            _log.exception("BG_INDEX_ERR err=%s", exc)
+            print(f"[bg-index] warning: background index failed: {exc}", flush=True)
+        finally:
+            if conn is not None:
+                conn.close()
+
+    threading.Thread(target=_worker, name="codesearch-bg-index", daemon=True).start()
+
+
+def run(port: int = config.WEB_PORT, *, bg_index: bool = False, bg_embed: bool = True) -> None:
     log = diag.configure("web")
     conn = _conn()
     try:
         diag.log_startup_banner(log, component="web", repo_root=config.REPO_ROOT, db_path=config.DB_PATH, conn=conn)
     finally:
         conn.close()
-    print(f"codesearch UI on http://127.0.0.1:{port} (log: {diag.current_log_path()})")
+    print(f"codesearch UI on http://127.0.0.1:{port} (log: {diag.current_log_path()})", flush=True)
+    if bg_index:
+        _start_bg_index(do_embed=bg_embed)
     app.run(host="127.0.0.1", port=port, debug=False, threaded=True)
 
 

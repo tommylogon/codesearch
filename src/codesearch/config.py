@@ -58,9 +58,13 @@ IGNORE_DIRS = {
     ".pytest_cache", ".ruff_cache", ".kilo", ".codesearch", ".playwright-mcp",
     ".previews", "dist", "build", "review-verify", "audit", "playwright-report", "test-results",
     "saves", "downloads", ".obsidian", "chunks", ".vscode",
+    "backups", "_cache", "_webpack", "_storage", "_uploads", "vectors", "tokenizers",
 }
 # repo-relative path prefixes that are skipped (vendored third-party code and runtime log exports).
-IGNORE_PREFIXES = ("static/js/vendor/", "static/vendor/", "static/icons/", "data/exports/")
+IGNORE_PREFIXES = (
+    "static/js/vendor/", "static/vendor/", "static/icons/", "data/exports/",
+    "data/default-user/extensions/Extension-VRM/lib/", "src/tokenizers/",
+)
 IGNORE_FILES = {
     "package-lock.json", ".live_state.json", "autosave.json", "sandbox_autosave.json",
     "embeddings.json", ".tasks-index.json", ".taskweave-index.json",
@@ -95,6 +99,7 @@ MAX_JSON_DEPTH = _opt_int_env("CODESEARCH_MAX_JSON_DEPTH", 64) or 64
 EMBED_ENDPOINT = os.environ.get("CODESEARCH_EMBED_ENDPOINT",
                                 os.environ.get("LM_STUDIO_ENDPOINT", "http://127.0.0.1:1234/v1"))
 EMBED_MODEL = os.environ.get("CODESEARCH_EMBED_MODEL", "text-embedding-qwen3-embedding-0.6b")
+_INIT_EMBED_MODEL = EMBED_MODEL
 EMBED_QUERY_INSTRUCTION = os.environ.get("CODESEARCH_EMBED_QUERY_INSTRUCTION", "")
 EMBED_BATCH = int(os.environ.get("CODESEARCH_EMBED_BATCH", 32))
 EMBED_WORKERS = int(os.environ.get("CODESEARCH_EMBED_WORKERS", 8))
@@ -182,6 +187,8 @@ CANDIDATES = 100          # per-list candidates before fusion
 MIN_SIMILARITY = float(os.environ.get("CODESEARCH_MIN_SIMILARITY", 0.45))
 VEC_ONLY_MIN_SIMILARITY = float(os.environ.get("CODESEARCH_VEC_ONLY_MIN_SIMILARITY", 0.55))
 BLOCK_UNREQUESTED_WEIGHT = float(os.environ.get("CODESEARCH_BLOCK_WEIGHT", 0.5))
+TASK_DONE_WEIGHT = float(os.environ.get("CODESEARCH_TASK_DONE_WEIGHT", 0.70))
+TASK_TERMINAL_WEIGHT = float(os.environ.get("CODESEARCH_TASK_TERMINAL_WEIGHT", 0.45))
 # A node present in multiple vector parts takes its best part at full weight plus this
 # fraction of any corroborating parts, so a 3-part method does not drown out a 1-part
 # comment or file node by 3x.

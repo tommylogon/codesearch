@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "id": "task-19",
+  "kind": "task",
+  "number": 19,
+  "title": "Support ChatML, structured JSONL logs, and JSON character cards in json_parser plus CLI outline --parts",
+  "status": "todo",
+  "priority": "medium",
+  "area": "indexing-parsers",
+  "tags": [
+    "json-parser",
+    "jsonl",
+    "character-card",
+    "cli"
+  ],
+  "created": "2026-11-24",
+  "updated": "2026-11-24",
+  "horizon": "now",
+  "effort": "",
+  "goal": "",
+  "relations": {
+    "blocks": [],
+    "blocked_by": [],
+    "depends_on": [],
+    "related": [],
+    "parent": null,
+    "children": [],
+    "supersedes": [],
+    "superseded_by": [],
+    "invalidates": [],
+    "invalidated_by": []
+  },
+  "sections": {
+    "what": "Extend json_parser._parse_jsonl() to parse ChatML messages[], role/content turns, and structured log JSONL entries, route V2/V3 JSON character cards to character_card.build_card_nodes(), and add --parts to codesearch outline.",
+    "why": "Standard ChatML and structured log .jsonl files currently emit 0 nodes, JSON character cards bypass character_card.py, and CLI outline lacks a --parts inspection flag.",
+    "how": "Extend _parse_jsonl in json_parser.py for messages[], role/content, and structured logs; detect spec='chara_card_v2'/'chara_card_v3' in json_parser.parse(); add --parts flag to outline in cli.py/graph.py.",
+    "verify": "C:\\ProgramData\\miniconda3\\python.exe -m pytest F:\\AI\\codesearch\\tests\\test_codesearch_parsers.py -q",
+    "acceptance": [
+      {
+        "text": "_parse_jsonl extracts OpenAI/Anthropic ChatML messages[], direct role/content turns, and structured log JSONL lines (message/msg/event/error) with accurate line numbers",
+        "done": false
+      },
+      {
+        "text": "json_parser routes TavernAI V2/V3 JSON character cards to character_card.build_card_nodes()",
+        "done": false
+      },
+      {
+        "text": "codesearch outline <path> --parts annotates each node with its active vector parts or keyword-only status",
+        "done": false
+      },
+      {
+        "text": "Unit tests cover ChatML/log JSONL, V2 JSON character cards, MAX_JSON_DEPTH cap, and CLI outline --parts",
+        "done": false
+      }
+    ],
+    "files": [
+      "src/codesearch/parsers/json_parser.py",
+      "src/codesearch/cli.py",
+      "src/codesearch/graph.py",
+      "tests/test_codesearch_parsers.py"
+    ],
+    "custom": {}
+  },
+  "links": {
+    "wiki": [],
+    "docs": [],
+    "commits": [],
+    "urls": []
+  },
+  "evidence": [],
+  "invalidation": null,
+  "extra": {}
+}

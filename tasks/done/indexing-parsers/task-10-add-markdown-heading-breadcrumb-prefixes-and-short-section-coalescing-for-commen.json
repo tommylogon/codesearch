@@ -4,7 +4,7 @@
   "kind": "task",
   "number": 10,
   "title": "Add Markdown heading breadcrumb prefixes and short-section coalescing for comment embeddings",
-  "status": "todo",
+  "status": "done",
   "priority": "medium",
   "area": "indexing-parsers",
   "tags": [
@@ -13,7 +13,7 @@
     "embeddings"
   ],
   "created": "2026-11-17",
-  "updated": "2026-11-17",
+  "updated": "2026-11-25",
   "horizon": "next",
   "effort": "",
   "goal": "",
@@ -37,15 +37,15 @@
     "acceptance": [
       {
         "text": "Every Markdown section embedded comment text starts with its full document + heading breadcrumb path.",
-        "done": false
+        "done": true
       },
       {
         "text": "Short parent ## sections (< 60 tokens) with ### children fold direct child summaries (up to ~350 tokens) into the parent comment vector.",
-        "done": false
+        "done": true
       },
       {
         "text": "Parser and embedding tests verify breadcrumb prefixes and coalesced parent comment text.",
-        "done": false
+        "done": true
       }
     ],
     "files": [
@@ -61,7 +61,17 @@
     "commits": [],
     "urls": []
   },
-  "evidence": [],
+  "evidence": [
+    "pytest F:\\AI\\codesearch\\tests: 72 passed"
+  ],
   "invalidation": null,
-  "extra": {}
+  "extra": {},
+  "history": [
+    {
+      "from": "todo",
+      "to": "done",
+      "at": "2026-11-25T10:26:13Z",
+      "reason": "Implemented and verified"
+    }
+  ]
 }

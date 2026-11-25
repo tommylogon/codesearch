@@ -14,6 +14,18 @@ _SEE_REF_RE = re.compile(
     r"\b(?:see|refer\s+to|cf\.?)\s+((?:Book|Volume|Part|Chapter|Section|Appendix)\s+[IVXLC\d]+(?:\.\d+)*)",
     re.IGNORECASE,
 )
+_BACKTICK_PATH_RE = re.compile(
+    r"`([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+\.(?:md|txt|json|jsonl|csv|py|ts|tsx|js|jsx|html|pdf))`"
+)
+_CHARS_PRESENT_RE = re.compile(
+    r"^\s*(?:\*{1,2})?Characters\s+Present(?:\s*:|\*{1,2}\s*:?)\s*(.+)$",
+    re.IGNORECASE,
+)
+_LOCATION_RE = re.compile(
+    r"(?:^|\|\s*)(?:📍\s*)?(?:\*{1,2})?Location(?:\s*:|\*{1,2}\s*:?)\s*([^\]|\n]+)",
+    re.IGNORECASE,
+)
+_BOLD_ENTITY_RE = re.compile(r"^\s*[-*]\s+\*\*([A-Z][A-Za-z0-9' -]{1,50}):\*\*")
 _TOC_DOTS_RE = re.compile(r"^\s*(?P<title>.+?)\s*(?:\.\s*){3,}\s*(?P<page>\d+)\s*$")
 
 _ATX_RE = re.compile(r"^\s*(#{1,6})\s+(.*?)\s*#*\s*$")
@@ -58,10 +70,12 @@ def strip_author_paren(title: str) -> str:
 
 
 def extract_prose_refs(text: str, source_qname: str, refs: list[dict]) -> None:
-    """Extract path links, wikilinks, and explicit section cross-references."""
+    """Extract path links, wikilinks, backticked repo paths, story entity metadata, and section cross-refs."""
     for m in _LINK_RE.finditer(text):
         target = m.group(1)
-        if re.match(r"^[a-z]+://", target) or target.startswith("#") or target.startswith("mailto:"):
+        if target.startswith("#") or target.startswith("mailto:"):
+            continue
+        if re.match(r"^[a-z]+://", target, re.IGNORECASE) and not target.lower().startswith("file://"):
             continue
         refs.append({"source": source_qname, "kind": "LINKS_TO", "target": target.split("#")[0],
                      "qualifier": "path", "meta": ""})
@@ -73,6 +87,25 @@ def extract_prose_refs(text: str, source_qname: str, refs: list[dict]) -> None:
         if target:
             refs.append({"source": source_qname, "kind": "LINKS_TO", "target": target,
                          "qualifier": "wiki", "meta": meta})
+    for m in _BACKTICK_PATH_RE.finditer(text):
+        refs.append({"source": source_qname, "kind": "LINKS_TO", "target": m.group(1),
+                     "qualifier": "path", "meta": ""})
+    if mc := _CHARS_PRESENT_RE.match(text):
+        for raw_name in mc.group(1).split(","):
+            name = re.sub(r"\s*\([^)]*\)\s*", " ", raw_name).strip(" *`")
+            if len(name) >= 2:
+                refs.append({"source": source_qname, "kind": "LINKS_TO", "target": name,
+                             "qualifier": "entity", "meta": ""})
+    if ml := _LOCATION_RE.search(text):
+        loc = ml.group(1).strip(" *`")
+        if len(loc) >= 2:
+            refs.append({"source": source_qname, "kind": "LINKS_TO", "target": loc,
+                         "qualifier": "entity", "meta": ""})
+    if mb := _BOLD_ENTITY_RE.match(text):
+        ent = mb.group(1).strip()
+        if len(ent) >= 2:
+            refs.append({"source": source_qname, "kind": "LINKS_TO", "target": ent,
+                         "qualifier": "entity", "meta": ""})
     for m in _SEE_REF_RE.finditer(text):
         sec_ref = normalize_heading(m.group(1))
         if sec_ref:

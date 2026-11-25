@@ -1,0 +1,82 @@
+{
+  "schema_version": 1,
+  "id": "task-18",
+  "kind": "task",
+  "number": 18,
+  "title": "Add cue-aware .srt and .vtt subtitle parser with timestamp signatures and speaker tags",
+  "status": "done",
+  "priority": "medium",
+  "area": "indexing-parsers",
+  "tags": [
+    "parsers",
+    "subtitles",
+    "srt",
+    "vtt"
+  ],
+  "created": "2026-11-24",
+  "updated": "2026-11-25",
+  "horizon": "now",
+  "effort": "",
+  "goal": "",
+  "relations": {
+    "blocks": [],
+    "blocked_by": [],
+    "depends_on": [],
+    "related": [],
+    "parent": null,
+    "children": [],
+    "supersedes": [],
+    "superseded_by": [],
+    "invalidates": [],
+    "invalidated_by": []
+  },
+  "sections": {
+    "what": "Implement a dedicated cue-aware parser for .srt and .vtt subtitle files that strips cue sequence numbers and timestamp arrows from prose, extracts speaker labels, groups consecutive cues into coherent dialogue windows, and records timestamp span signatures and exact file line ranges.",
+    "why": "README advertises timestamped subtitle parsing for .srt and .vtt, yet indexer.py currently routes them through plain-text parsing which pollutes embeddings with cue numbers and raw '-->' timestamp lines.",
+    "how": "Add src/codesearch/parsers/subtitle_parser.py handling SRT and WEBVTT files, stripping headers/tags/cue numbers, grouping cues by character cap or >=30s silence gap, and setting signature='HH:MM:SS -> HH:MM:SS'; route .srt/.vtt in indexer.py.",
+    "verify": "C:\\ProgramData\\miniconda3\\python.exe -m pytest F:\\AI\\codesearch\\tests\\test_codesearch_parsers.py -k subtitle -q",
+    "acceptance": [
+      {
+        "text": "Subtitle parser extracts .srt and .vtt cues without raw cue sequence numbers or '-->' timestamp arrows polluting docstring embeddings",
+        "done": true
+      },
+      {
+        "text": "Consecutive cues coalesce into scene/dialogue windows with exact timestamp span signature and exact line_start/line_end ranges",
+        "done": true
+      },
+      {
+        "text": "Speaker tags (<v Name> and Name:) are preserved cleanly in dialogue text",
+        "done": true
+      },
+      {
+        "text": "Unit tests cover both .srt and WEBVTT .vtt files in tests/test_codesearch_parsers.py",
+        "done": true
+      }
+    ],
+    "files": [
+      "src/codesearch/parsers/subtitle_parser.py",
+      "src/codesearch/indexer.py",
+      "tests/test_codesearch_parsers.py"
+    ],
+    "custom": {}
+  },
+  "links": {
+    "wiki": [],
+    "docs": [],
+    "commits": [],
+    "urls": []
+  },
+  "evidence": [
+    "pytest F:\\AI\\codesearch\\tests: 72 passed"
+  ],
+  "invalidation": null,
+  "extra": {},
+  "history": [
+    {
+      "from": "todo",
+      "to": "done",
+      "at": "2026-11-25T10:26:14Z",
+      "reason": "Implemented and verified"
+    }
+  ]
+}

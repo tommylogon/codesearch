@@ -32,6 +32,9 @@
     --scroll-track: #13171e;
     --scroll-thumb: #4a5568;
 
+    --left-col-w: 44vw;
+    --graph-h: 220px;
+
     @media (prefers-color-scheme: light) {
       --bg-canvas: #f4f6f9;
       --bg-panel: #ffffff;
@@ -92,10 +95,10 @@
     block-size: 100%;
     background: var(--bg-canvas);
     color: var(--fg);
-    font: 0.875rem/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+    font: 0.85rem/1.42 system-ui, -apple-system, "Segoe UI", sans-serif;
   }
 
-  /* Two-column flex shell: left column has 2 stacked rows (search + graph), right column is 1 row (data). */
+  /* Two-column flex shell with draggable splitter */
   .workbench {
     display: flex;
     flex-direction: row;
@@ -107,10 +110,32 @@
   .col-left {
     display: flex;
     flex-direction: column;
-    flex: 0 0 clamp(410px, 44vw, 660px);
+    flex: 0 0 clamp(360px, var(--left-col-w), 72vw);
     min-inline-size: 0;
     min-block-size: 0;
-    border-inline-end: 1px solid var(--border);
+    background: var(--bg-panel);
+  }
+
+  .splitter-v {
+    flex: 0 0 5px;
+    background: var(--border);
+    cursor: col-resize;
+    transition: background 0.15s;
+    user-select: none;
+  }
+  .splitter-v:hover, .splitter-v.dragging {
+    background: var(--accent);
+  }
+
+  .splitter-h {
+    flex: 0 0 5px;
+    background: var(--border);
+    cursor: ns-resize;
+    transition: background 0.15s;
+    user-select: none;
+  }
+  .splitter-h:hover, .splitter-h.dragging {
+    background: var(--accent);
   }
 
   .col-right {
@@ -132,86 +157,192 @@
     .col-left {
       flex: none;
       inline-size: 100%;
-      border-inline-end: 0;
       border-block-end: 1px solid var(--border);
     }
+    .splitter-v, .splitter-h { display: none; }
     .pane-search { max-block-size: 62dvb; }
-    .pane-graph { min-block-size: 360px; }
+    .pane-graph { min-block-size: 280px; }
     .col-right { min-block-size: 65dvb; }
   }
 
-  /* Row 1 of left column: Search + Filters + Ranked Hits */
+  /* Row 1 of left column: Search + Filters + Ranked Hits (maximizes results space) */
   .pane-search {
     display: flex;
     flex-direction: column;
-    flex: 1 1 56%;
-    min-block-size: 0;
+    flex: 1 1 auto;
+    min-block-size: 200px;
     min-inline-size: 0;
     background: var(--bg-panel);
-    border-block-end: 1px solid var(--border);
   }
 
-  /* Row 2 of left column: Graph Canvas */
+  /* Row 2 of left column: Collapsible/Resizable Graph Canvas */
   .pane-graph {
     display: flex;
     flex-direction: column;
-    flex: 1 1 44%;
-    min-block-size: 220px;
+    flex: 0 0 var(--graph-h);
+    min-block-size: 34px;
+    max-block-size: 68dvb;
     min-inline-size: 0;
     position: relative;
     background: var(--bg-canvas);
+  }
+
+  .pane-graph.collapsed {
+    flex: 0 0 auto;
+    min-block-size: 0;
+  }
+  .pane-graph.collapsed #graph,
+  .pane-graph.collapsed .graph-foot {
+    display: none;
   }
 
   .topbar {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 0.5rem 0.75rem;
-    padding: 0.55rem 0.75rem;
+    gap: 0.4rem 0.65rem;
+    padding: 0.4rem 0.65rem;
     background: var(--bg-elevated);
     border-block-end: 1px solid var(--border);
   }
 
   .brand {
     margin: 0;
-    font-size: 0.95rem;
+    font-size: 0.88rem;
     font-weight: 700;
     letter-spacing: 0.01em;
     display: flex;
     align-items: center;
-    gap: 0.4rem;
+    gap: 0.35rem;
+    white-space: nowrap;
   }
 
-  .stats-pill {
+  .stats-strip {
     margin-inline-start: auto;
-    font-size: 0.75rem;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.28rem;
+    font-size: 0.72rem;
     color: var(--fg-muted);
     font-variant-numeric: tabular-nums;
   }
 
+  .stat-chip {
+    padding: 0.08rem 0.42rem;
+    border-radius: 4px;
+    background: var(--bg-panel);
+    border: 1px solid var(--border);
+    color: var(--fg);
+    font-weight: 500;
+  }
+  .stat-chip.warn {
+    border-color: var(--warn);
+    color: var(--warn);
+  }
+
   .control-grid {
     display: flex;
-    flex-wrap: wrap;
-    gap: 0.5rem;
-    padding: 0.6rem 0.75rem;
+    flex-direction: column;
+    gap: 0.4rem;
+    padding: 0.45rem 0.65rem;
     border-block-end: 1px solid var(--border);
     background: var(--bg-panel);
+  }
+
+  .control-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+    align-items: flex-end;
   }
 
   .field {
     display: flex;
     flex-direction: column;
-    gap: 0.2rem;
-    flex: 1 1 165px;
+    gap: 0.15rem;
+    flex: 1 1 150px;
     min-inline-size: 0;
+  }
+
+  .field.compact-index {
+    flex: 0 1 175px;
   }
 
   .field.wide {
     flex: 1 1 100%;
   }
 
+  .file-picker-wrap {
+    position: relative;
+    inline-size: 100%;
+  }
+
+  .file-picker-row {
+    display: flex;
+    gap: 0.25rem;
+    align-items: stretch;
+  }
+
+  .file-picker-row input[type="search"] {
+    flex: 1 1 auto;
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: 0.78rem;
+  }
+
+  .file-dropdown {
+    position: absolute;
+    inset-block-start: calc(100% + 4px);
+    inset-inline: 0;
+    z-index: 60;
+    max-block-size: 320px;
+    overflow-y: auto;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-strong);
+    border-radius: 6px;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.48);
+    padding: 0.2rem 0;
+  }
+
+  .file-dropdown[hidden] { display: none; }
+
+  .file-opt {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding: 0.3rem 0.55rem;
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: 0.76rem;
+    cursor: pointer;
+    color: var(--fg);
+  }
+
+  .file-opt:hover, .file-opt.active {
+    background: var(--bg-hit);
+    color: var(--fg);
+  }
+
+  .file-opt.active {
+    box-shadow: inset 3px 0 0 var(--accent);
+  }
+
+  .file-opt-path {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-inline-size: 0;
+    font-weight: 500;
+  }
+
+  .file-opt-meta {
+    flex: 0 0 auto;
+    font-size: 0.69rem;
+    color: var(--fg-muted);
+  }
+
   label.flbl, legend {
-    font-size: 0.75rem;
+    font-size: 0.71rem;
     font-weight: 600;
     color: var(--fg-muted);
     padding: 0;
@@ -222,27 +353,29 @@
     color: var(--fg);
     background: var(--bg-input);
     border: 1px solid var(--border-strong);
-    border-radius: 6px;
-    min-block-size: 32px;
+    border-radius: 5px;
+    min-block-size: 28px;
   }
 
   select, input[type="search"], input[type="text"] {
-    padding: 0.3rem 0.55rem;
+    padding: 0.2rem 0.45rem;
     inline-size: 100%;
     min-inline-size: 0;
+    font-size: 0.8rem;
   }
 
   button, a.btn {
-    padding: 0.25rem 0.65rem;
+    padding: 0.18rem 0.55rem;
     cursor: pointer;
     text-decoration: none;
     background: var(--bg-elevated);
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 0.3rem;
+    gap: 0.25rem;
     user-select: none;
     white-space: nowrap;
+    font-size: 0.78rem;
   }
 
   button.primary {
@@ -253,56 +386,93 @@
   }
 
   button:hover, a.btn:hover { border-color: var(--accent); }
-  button[aria-pressed="true"], button[aria-selected="true"] {
+  button[aria-pressed="true"] {
     background: var(--accent);
     color: var(--accent-fg);
     border-color: var(--accent);
     font-weight: 600;
   }
 
-  :where(button, a, input, select):focus-visible {
+  :where(button, a, input, select, summary):focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
   }
 
   .query-row {
     display: flex;
-    gap: 0.4rem;
+    gap: 0.35rem;
     align-items: stretch;
   }
 
   .query-row input[type="search"] {
     flex: 1 1 auto;
-    font-size: 0.92rem;
+    font-size: 0.86rem;
   }
 
-  fieldset.filters {
-    border: 0;
-    margin: 0;
-    padding: 0;
+  /* Progressive disclosure for filters (content-first-noise-reduction & accordion) */
+  details.filters-drawer {
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--bg-elevated);
+    padding: 0.25rem 0.5rem;
+  }
+
+  details.filters-drawer > summary {
+    list-style: none;
     display: flex;
-    flex-wrap: wrap;
-    gap: 0.35rem 0.5rem;
     align-items: center;
-    inline-size: 100%;
+    gap: 0.45rem;
+    cursor: pointer;
+    font-size: 0.74rem;
+    font-weight: 600;
+    color: var(--fg);
+    user-select: none;
+  }
+  details.filters-drawer > summary::-webkit-details-marker { display: none; }
+  details.filters-drawer > summary::before {
+    content: "\25B8";
+    display: inline-block;
+    transition: transform 0.15s;
+    color: var(--accent);
+  }
+  details.filters-drawer[open] > summary::before {
+    transform: rotate(90deg);
+  }
+
+  .filter-summary-badge {
+    margin-inline-start: auto;
+    font-size: 0.7rem;
+    font-weight: 500;
+    color: var(--fg-muted);
+    font-family: ui-monospace, Consolas, monospace;
+  }
+
+  .filters-body {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+    padding-block-start: 0.45rem;
+    margin-block-start: 0.35rem;
+    border-block-start: 1px solid var(--border);
   }
 
   .chip-group {
     display: flex;
     flex-wrap: wrap;
-    gap: 0.28rem;
+    flex-wrap: balance;
+    gap: 0.25rem;
     align-items: center;
   }
 
   label.toggle-pill {
     display: inline-flex;
     align-items: center;
-    gap: 0.25rem;
-    padding: 0.15rem 0.5rem;
-    min-block-size: 26px;
+    gap: 0.22rem;
+    padding: 0.1rem 0.45rem;
+    min-block-size: 23px;
     border: 1px solid var(--border-strong);
     border-radius: 999px;
-    font-size: 0.74rem;
+    font-size: 0.72rem;
     color: var(--fg-muted);
     cursor: pointer;
     background: var(--bg-input);
@@ -311,8 +481,8 @@
 
   label.toggle-pill input {
     margin: 0;
-    inline-size: 13px;
-    block-size: 13px;
+    inline-size: 12px;
+    block-size: 12px;
   }
 
   label.toggle-pill:has(:checked) {
@@ -326,21 +496,21 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 0.35rem 0.6rem;
-    padding: 0.35rem 0.75rem;
+    gap: 0.3rem 0.55rem;
+    padding: 0.28rem 0.65rem;
     border-block-end: 1px solid var(--border);
     background: var(--bg-elevated);
-    font-size: 0.75rem;
+    font-size: 0.73rem;
     color: var(--fg-muted);
   }
 
   .tok-pill {
-    padding: 0.05rem 0.38rem;
+    padding: 0.04rem 0.34rem;
     border-radius: 4px;
     background: var(--bg-tok);
     color: var(--fg-tok);
     font-family: ui-monospace, Consolas, monospace;
-    font-size: 0.72rem;
+    font-size: 0.7rem;
   }
 
   /* Scrollable panes with containment */
@@ -359,7 +529,7 @@
   }
 
   @supports not (scrollbar-color: auto) {
-    .scroll-pane::-webkit-scrollbar { width: 12px; height: 12px; }
+    .scroll-pane::-webkit-scrollbar { width: 10px; height: 10px; }
     .scroll-pane::-webkit-scrollbar-thumb { background: var(--scroll-thumb); }
     .scroll-pane::-webkit-scrollbar-track { background: var(--scroll-track); }
   }
@@ -369,12 +539,12 @@
   }
 
   .hit {
-    padding: 0.55rem 0.75rem;
+    padding: 0.45rem 0.65rem;
     border-block-end: 1px solid var(--border);
     cursor: pointer;
     display: flex;
     flex-direction: column;
-    gap: 0.22rem;
+    gap: 0.18rem;
   }
 
   .hit:hover { background: var(--bg-hover); }
@@ -385,50 +555,60 @@
 
   .hit-head {
     display: flex;
-    flex-wrap: wrap;
     align-items: baseline;
     gap: 0.35rem;
+    min-inline-size: 0;
   }
 
   .rank-num {
     font-family: ui-monospace, Consolas, monospace;
-    font-size: 0.72rem;
+    font-size: 0.71rem;
     color: var(--fg-muted);
     font-weight: 700;
+    flex: 0 0 auto;
   }
 
   .kind-badge {
-    font-size: 0.68rem;
-    padding: 0.05rem 0.35rem;
+    font-size: 0.65rem;
+    padding: 0.04rem 0.32rem;
     border-radius: 4px;
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.03em;
     color: #0b0e13;
     border: 1px solid rgba(0, 0, 0, 0.25);
+    flex: 0 0 auto;
   }
 
   .hit-name {
     font-weight: 600;
-    overflow-wrap: anywhere;
     color: var(--fg);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-inline-size: 0;
+    flex: 1 1 auto;
   }
 
   .hit-loc {
-    margin-inline-start: auto;
+    flex: 0 1 auto;
+    max-inline-size: 48%;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
     font-family: ui-monospace, Consolas, monospace;
-    font-size: 0.72rem;
+    font-size: 0.71rem;
     color: var(--fg-muted);
   }
 
   .hit-doc {
-    font-size: 0.78rem;
+    font-size: 0.76rem;
     color: var(--fg);
-    opacity: 0.9;
+    opacity: 0.92;
     display: -webkit-box;
-    -webkit-line-clamp: 3;
+    -webkit-line-clamp: 2;
     -webkit-box-orient: vertical;
-    line-clamp: 3;
+    line-clamp: 2;
     overflow: clip;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
@@ -437,23 +617,110 @@
   .hit-why {
     display: flex;
     flex-wrap: wrap;
-    gap: 0.25rem 0.45rem;
+    gap: 0.25rem 0.4rem;
     align-items: center;
-    font-size: 0.72rem;
+    font-size: 0.7rem;
   }
 
+  .match-group {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0.1rem 0.42rem;
+    border-radius: 5px;
+    font-size: 0.69rem;
+    border: 1px solid var(--border);
+    background: var(--bg-elevated);
+  }
+  .match-group.kw-group {
+    border-color: rgba(63, 185, 80, 0.45);
+    background: rgba(63, 185, 80, 0.08);
+  }
+  .match-group.kw-group.miss {
+    border-color: var(--border);
+    background: transparent;
+    color: var(--fg-muted);
+    opacity: 0.75;
+  }
+  .match-group.sem-group {
+    border-color: rgba(88, 166, 255, 0.45);
+    background: rgba(88, 166, 255, 0.08);
+  }
+  .match-group.sem-group.miss {
+    border-color: var(--border);
+    background: transparent;
+    color: var(--fg-muted);
+    opacity: 0.75;
+  }
+  .match-group-lbl {
+    font-weight: 700;
+    letter-spacing: 0.02em;
+  }
+  .kw-group .match-group-lbl { color: var(--ok); }
+  .kw-group.miss .match-group-lbl { color: var(--fg-muted); }
+  .sem-group .match-group-lbl { color: var(--accent); }
+  .sem-group.miss .match-group-lbl { color: var(--fg-muted); }
+
   .match-pill {
-    padding: 0.05rem 0.35rem;
+    padding: 0.03rem 0.32rem;
     border-radius: 4px;
     font-family: ui-monospace, Consolas, monospace;
     background: var(--bg-elevated);
     border: 1px solid var(--border);
     color: var(--ok);
   }
+  .match-pill.sim-pill {
+    color: var(--accent);
+    border-color: var(--accent);
+    font-weight: 600;
+  }
+
+  .explain-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    gap: 0.45rem;
+  }
+  .explain-box {
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 0.35rem 0.55rem;
+    background: var(--bg-panel);
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+  }
+  .explain-box.kw-box {
+    border-inline-start: 3px solid var(--ok);
+  }
+  .explain-box.sem-box {
+    border-inline-start: 3px solid var(--accent);
+  }
+  .explain-title {
+    font-size: 0.71rem;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.35rem;
+  }
+  .explain-box.kw-box .explain-title { color: var(--ok); }
+  .explain-box.sem-box .explain-title { color: var(--accent); }
+  .tok-miss {
+    padding: 0.04rem 0.34rem;
+    border-radius: 4px;
+    background: var(--bg-elevated);
+    color: var(--fg-muted);
+    border: 1px dashed var(--border-strong);
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: 0.69rem;
+    text-decoration: line-through;
+  }
 
   .rel-summary {
     color: var(--fg-muted);
-    font-size: 0.72rem;
+    font-size: 0.69rem;
+    margin-inline-start: auto;
   }
 
   /* Graph panel */
@@ -461,19 +728,20 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 0.35rem;
-    padding: 0.4rem 0.6rem;
+    gap: 0.3rem;
+    padding: 0.28rem 0.55rem;
     background: var(--bg-elevated);
     border-block-end: 1px solid var(--border);
     z-index: 2;
   }
 
-  .graph-bar button { min-block-size: 26px; font-size: 0.75rem; padding: 0.15rem 0.5rem; }
+  .graph-bar button { min-block-size: 23px; font-size: 0.72rem; padding: 0.1rem 0.45rem; }
 
   #graph {
     flex: 1 1 auto;
     min-block-size: 0;
     inline-size: 100%;
+    display: block;
   }
 
   .graph-foot {
@@ -481,30 +749,30 @@
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 0.35rem;
-    padding: 0.25rem 0.6rem;
+    gap: 0.3rem;
+    padding: 0.2rem 0.55rem;
     background: var(--bg-panel);
     border-block-start: 1px solid var(--border);
-    font-size: 0.72rem;
+    font-size: 0.69rem;
     color: var(--fg-muted);
   }
 
   .legend {
     display: flex;
     flex-wrap: wrap;
-    gap: 0.45rem;
+    gap: 0.4rem;
   }
 
-  .legend span { display: inline-flex; align-items: center; gap: 0.22rem; }
-  .legend i { display: inline-block; inline-size: 11px; block-size: 3px; border-radius: 2px; }
+  .legend span { display: inline-flex; align-items: center; gap: 0.2rem; }
+  .legend i { display: inline-block; inline-size: 10px; block-size: 3px; border-radius: 2px; }
 
   /* Right Column: Regex-Tester Style Data + Breakdown Inspector */
   .data-header {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 0.45rem 0.7rem;
-    padding: 0.55rem 0.85rem;
+    gap: 0.4rem 0.65rem;
+    padding: 0.42rem 0.75rem;
     background: var(--bg-elevated);
     border-block-end: 1px solid var(--border);
   }
@@ -512,12 +780,12 @@
   .data-title {
     font-weight: 700;
     font-family: ui-monospace, Consolas, monospace;
-    font-size: 0.85rem;
+    font-size: 0.84rem;
     overflow-wrap: anywhere;
   }
 
   .data-meta {
-    font-size: 0.76rem;
+    font-size: 0.74rem;
     color: var(--fg-muted);
     font-variant-numeric: tabular-nums;
   }
@@ -526,18 +794,67 @@
     margin-inline-start: auto;
     display: flex;
     flex-wrap: wrap;
-    gap: 0.35rem;
+    gap: 0.3rem;
     align-items: center;
+  }
+
+  .source-window-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.25rem 0.75rem;
+    background: var(--bg-canvas);
+    border-block-end: 1px solid var(--border);
+    font-size: 0.73rem;
+    color: var(--fg-muted);
+  }
+  .source-window-bar input[type="number"] {
+    inline-size: 74px;
+    min-block-size: 23px;
+    padding: 0.1rem 0.35rem;
+    font: inherit;
+    font-family: ui-monospace, Consolas, monospace;
+    background: var(--bg-input);
+    color: var(--fg);
+    border: 1px solid var(--border-strong);
+    border-radius: 4px;
+  }
+  .source-window-bar button {
+    min-block-size: 23px;
+    padding: 0.1rem 0.45rem;
+    font-size: 0.72rem;
   }
 
   .tablist {
     display: flex;
-    flex-wrap: wrap;
+    overflow-x: auto;
     gap: 0.35rem;
-    padding: 0.4rem 0.85rem;
+    padding: 0.32rem 0.75rem;
     background: var(--bg-panel);
     border-block-end: 1px solid var(--border);
     align-items: center;
+  }
+
+  .tablist [role="tab"] {
+    position: relative;
+    flex: none;
+    background: transparent;
+    border-color: transparent;
+    border-radius: 4px 4px 0 0;
+    padding: 0.25rem 0.65rem;
+  }
+
+  .tablist [role="tab"][aria-selected="true"] {
+    color: var(--accent);
+    background: var(--bg-elevated);
+  }
+
+  .tablist [role="tab"][aria-selected="true"]::after {
+    content: "";
+    position: absolute;
+    inset: auto 0 0;
+    border-block-end: 3px solid var(--accent);
   }
 
   .tab-panel {
@@ -551,30 +868,30 @@
 
   /* Source / regex match viewer */
   .banner-selected {
-    padding: 0.5rem 0.85rem;
+    padding: 0.4rem 0.75rem;
     background: var(--bg-hit);
     border-block-end: 1px solid var(--border);
-    font-size: 0.78rem;
+    font-size: 0.76rem;
     display: flex;
     flex-direction: column;
-    gap: 0.25rem;
+    gap: 0.2rem;
   }
 
   .banner-selected[hidden] { display: none; }
 
   .source-view {
     flex: 1 1 auto;
-    padding: 0.45rem 0;
+    padding: 0.35rem 0;
     font-family: ui-monospace, Consolas, Menlo, monospace;
-    font-size: 0.78rem;
-    line-height: 1.55;
+    font-size: 0.77rem;
+    line-height: 1.5;
   }
 
   .src-line {
     display: flex;
     align-items: flex-start;
-    gap: 0.6rem;
-    padding: 0.1rem 0.85rem 0.1rem 0.35rem;
+    gap: 0.55rem;
+    padding: 0.08rem 0.75rem 0.08rem 0.3rem;
     border-inline-start: 3px solid transparent;
   }
 
@@ -604,23 +921,23 @@
     overflow-wrap: anywhere;
   }
 
-  .src-view.nowrap .ln-code {
+  .source-view.nowrap .ln-code {
     white-space: pre;
     overflow-wrap: normal;
   }
 
   .ln-tags {
-    flex: 0 1 250px;
+    flex: 0 1 240px;
     display: flex;
     flex-wrap: wrap;
     justify-content: flex-end;
-    gap: 0.2rem;
+    gap: 0.18rem;
   }
 
   .mini-node-btn {
-    min-block-size: 20px;
-    padding: 0.04rem 0.35rem;
-    font-size: 0.68rem;
+    min-block-size: 19px;
+    padding: 0.03rem 0.32rem;
+    font-size: 0.66rem;
     font-family: ui-monospace, Consolas, monospace;
     border-radius: 4px;
     border: 1px solid var(--border);
@@ -647,7 +964,7 @@
     flex-wrap: wrap;
     gap: 0.4rem;
     align-items: center;
-    padding: 0.45rem 0.85rem;
+    padding: 0.4rem 0.75rem;
     border-block-end: 1px solid var(--border);
     background: var(--bg-elevated);
   }
@@ -658,20 +975,20 @@
 
   .anatomy-list {
     flex: 1 1 auto;
-    padding: 0.65rem 0.85rem;
+    padding: 0.55rem 0.75rem;
     display: flex;
     flex-direction: column;
-    gap: 0.55rem;
+    gap: 0.5rem;
   }
 
   .node-card {
     border: 1px solid var(--border);
-    border-radius: 8px;
+    border-radius: 7px;
     background: var(--bg-canvas);
-    padding: 0.55rem 0.7rem;
+    padding: 0.5rem 0.65rem;
     display: flex;
     flex-direction: column;
-    gap: 0.35rem;
+    gap: 0.32rem;
   }
 
   .node-card.card-focus {
@@ -692,22 +1009,22 @@
 
   .nc-id {
     font-family: ui-monospace, Consolas, monospace;
-    font-size: 0.74rem;
+    font-size: 0.73rem;
     color: var(--fg-muted);
   }
 
   .nc-qname {
     font-family: ui-monospace, Consolas, monospace;
     font-weight: 600;
-    font-size: 0.8rem;
+    font-size: 0.78rem;
     overflow-wrap: anywhere;
   }
 
   .kv-grid {
     display: flex;
     flex-direction: column;
-    gap: 0.25rem;
-    font-size: 0.76rem;
+    gap: 0.22rem;
+    font-size: 0.75rem;
   }
 
   .kv-row {
@@ -718,10 +1035,10 @@
   }
 
   .kv-k {
-    flex: 0 0 98px;
+    flex: 0 0 96px;
     color: var(--fg-muted);
     font-weight: 600;
-    font-size: 0.72rem;
+    font-size: 0.71rem;
   }
 
   .kv-v {
@@ -731,7 +1048,7 @@
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     background: var(--bg-panel);
-    padding: 0.2rem 0.4rem;
+    padding: 0.18rem 0.38rem;
     border-radius: 4px;
     border: 1px solid var(--border);
   }
@@ -739,11 +1056,11 @@
   .part-box {
     border: 1px solid var(--border);
     border-radius: 6px;
-    padding: 0.35rem 0.5rem;
+    padding: 0.3rem 0.45rem;
     background: var(--bg-panel);
     display: flex;
     flex-direction: column;
-    gap: 0.2rem;
+    gap: 0.18rem;
   }
 
   .part-meta {
@@ -751,7 +1068,7 @@
     flex-wrap: wrap;
     gap: 0.4rem;
     align-items: center;
-    font-size: 0.73rem;
+    font-size: 0.72rem;
   }
 
   .part-badge {
@@ -766,18 +1083,18 @@
   table.rel-table {
     inline-size: 100%;
     border-collapse: collapse;
-    font-size: 0.78rem;
+    font-size: 0.76rem;
   }
 
   table.rel-table caption {
     text-align: start;
-    padding: 0.5rem 0.85rem;
+    padding: 0.45rem 0.75rem;
     font-weight: 600;
     color: var(--fg-muted);
   }
 
   table.rel-table th, table.rel-table td {
-    padding: 0.4rem 0.65rem;
+    padding: 0.35rem 0.6rem;
     border-block-end: 1px solid var(--border);
     text-align: start;
     vertical-align: top;
@@ -791,10 +1108,10 @@
   }
 
   .empty-state {
-    padding: 1.5rem 1rem;
+    padding: 1.2rem 1rem;
     color: var(--fg-muted);
     text-align: center;
-    font-size: 0.85rem;
+    font-size: 0.82rem;
   }
 
   @media (forced-colors: active) {
@@ -808,70 +1125,112 @@
 </style>
 </head>
 <body>
-<main class="workbench">
-  <!-- LEFT COLUMN: 2 stacked rows (Row 1 = Search + Filters + Results, Row 2 = Graph) -->
-  <div class="col-left">
+<main class="workbench" id="workbench">
+  <!-- LEFT COLUMN: 2 stacked rows (Row 1 = Search + Collapsible Filters + Results, Row 2 = Resizable/Collapsible Graph) -->
+  <div class="col-left" id="col-left">
     <section class="pane-search" aria-labelledby="app-heading">
       <div class="topbar">
-        <h1 class="brand" id="app-heading">codesearch workbench</h1>
-        <span class="stats-pill" id="stats-pill">loading indexes...</span>
+        <h1 class="brand" id="app-heading">codesearch</h1>
+        <div class="stats-strip" id="stats-pill">loading indexes...</div>
       </div>
 
       <search>
         <form id="search-form" class="control-grid">
-          <div class="field">
-            <label class="flbl" for="index-select">Index</label>
-            <select id="index-select" name="index"></select>
-          </div>
-          <div class="field">
-            <label class="flbl" for="file-select">Inspected File</label>
-            <select id="file-select" name="file"></select>
+          <div class="control-row">
+            <div class="field compact-index">
+              <label class="flbl" for="index-select">Index</label>
+              <select id="index-select" name="index"></select>
+            </div>
+            <div class="field" style="flex:1 1 220px;">
+              <label class="flbl" for="file-search">Inspected File <span id="file-count-hint" style="font-weight:400;opacity:0.75;"></span></label>
+              <div class="file-picker-wrap" id="file-picker-wrap">
+                <div class="file-picker-row">
+                  <input id="file-search" type="search" placeholder="Search or pick a file (e.g. fear, sammy, .py)..."
+                         autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">
+                  <button type="button" id="file-drop-btn" title="Browse all indexed files" aria-label="Toggle file list">&#9662;</button>
+                </div>
+                <div id="file-dropdown" class="file-dropdown" role="listbox" hidden></div>
+                <select id="file-select" name="file" hidden></select>
+              </div>
+            </div>
           </div>
 
           <div class="field wide">
-            <label class="flbl" for="q">Query (keywords or full natural-language sentences)</label>
             <div class="query-row">
-              <input id="q" name="q" type="search" placeholder="Type words or a sentence, e.g. 'stolen flannel shoebox' or 'Bayes theorem'..."
+              <input id="q" name="q" type="search" placeholder="Search code, lore, or tasks (press / to focus, ArrowUp/Down to browse hits)..."
                      autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="search" autofocus>
-              <button type="submit" class="primary">Run</button>
+              <button type="submit" class="primary">Search</button>
               <button type="button" id="clear-btn">Clear</button>
             </div>
           </div>
 
-          <fieldset class="filters">
-            <legend>Filters</legend>
-            <div class="field" style="flex:1 1 130px;">
-              <label class="flbl" for="part-select">Vector Part</label>
-              <select id="part-select" name="part">
-                <option value="">All parts (RRF fused)</option>
-                <option value="comment">comment (prose / docstrings)</option>
-                <option value="function_name">function_name (paths / symbols)</option>
-                <option value="function">function (signatures)</option>
-                <option value="filename">filename (file path + overview)</option>
-                <option value="image">image (multimodal)</option>
-              </select>
+          <details class="filters-drawer" id="filters-drawer">
+            <summary>
+              <span>Filters &amp; Search Options</span>
+              <span class="filter-summary-badge" id="filter-summary-badge">All parts · All langs · Hybrid RRF</span>
+            </summary>
+            <div class="filters-body">
+              <div class="control-row">
+                <div class="field" style="flex:1 1 135px;">
+                  <label class="flbl" for="part-select">Vector Part</label>
+                  <select id="part-select" name="part">
+                    <option value="">All parts (RRF fused)</option>
+                    <option value="comment">comment (prose / docstrings)</option>
+                    <option value="function_name">function_name (paths / symbols)</option>
+                    <option value="function">function (signatures)</option>
+                    <option value="filename">filename (file path + overview)</option>
+                    <option value="image">image (multimodal)</option>
+                  </select>
+                </div>
+                <div class="field" style="flex:1 1 110px;">
+                  <label class="flbl" for="lang-select">Language</label>
+                  <select id="lang-select" name="lang">
+                    <option value="">All languages</option>
+                    <option value="json">json</option>
+                    <option value="markdown">markdown</option>
+                    <option value="python">python</option>
+                    <option value="typescript">typescript</option>
+                    <option value="javascript">javascript</option>
+                    <option value="html">html</option>
+                    <option value="text">text</option>
+                    <option value="pdf">pdf</option>
+                  </select>
+                </div>
+                <div class="field" style="flex:1 1 120px;">
+                  <label class="flbl" for="path-prefix-input">Path Prefix</label>
+                  <input id="path-prefix-input" type="text" placeholder="e.g. engine/, docs/" spellcheck="false">
+                </div>
+                <div class="field" style="flex:1 1 120px;">
+                  <label class="flbl" for="not-path-input">Exclude Path</label>
+                  <input id="not-path-input" type="text" placeholder="e.g. tests/, archive/" spellcheck="false">
+                </div>
+              </div>
+
+              <div class="control-row">
+                <div class="field" style="flex:1 1 120px;">
+                  <label class="flbl" for="must-input">Must terms (AND)</label>
+                  <input id="must-input" type="text" placeholder="e.g. time, dc" spellcheck="false">
+                </div>
+                <div class="field" style="flex:1 1 120px;">
+                  <label class="flbl" for="should-input">Should terms (OR)</label>
+                  <input id="should-input" type="text" placeholder="e.g. guess, estimate" spellcheck="false">
+                </div>
+                <div class="field" style="flex:1 1 120px;">
+                  <label class="flbl" for="not-input">Exclude terms (NOT)</label>
+                  <input id="not-input" type="text" placeholder="e.g. test, mock" spellcheck="false">
+                </div>
+              </div>
+
+              <div class="chip-group" id="kind-checks" aria-label="Node kind filter"></div>
+              <div class="chip-group" id="mode-checks" aria-label="Search mode">
+                <label class="toggle-pill" title="Match any query word instead of requiring all words in keyword FTS"><input type="checkbox" id="opt-any"> any word (OR)</label>
+                <label class="toggle-pill" title="Require every hit (including vector hits) to contain the keyword tokens"><input type="checkbox" id="opt-strict"> strict keyword</label>
+                <label class="toggle-pill" title="Disable vector similarity and use FTS5 keyword search only"><input type="checkbox" id="opt-nosem"> keyword only</label>
+                <label class="toggle-pill" title="Re-score top candidates with Qwen3-Reranker cross-encoder if running"><input type="checkbox" id="opt-rerank"> neural rerank</label>
+                <button type="button" id="reset-filters-btn" style="margin-inline-start:auto;min-block-size:22px;font-size:0.7rem;">Reset filters</button>
+              </div>
             </div>
-            <div class="field" style="flex:1 1 115px;">
-              <label class="flbl" for="lang-select">Language</label>
-              <select id="lang-select" name="lang">
-                <option value="">All languages</option>
-                <option value="json">json</option>
-                <option value="markdown">markdown</option>
-                <option value="python">python</option>
-                <option value="typescript">typescript</option>
-                <option value="javascript">javascript</option>
-                <option value="html">html</option>
-                <option value="text">text</option>
-                <option value="pdf">pdf</option>
-              </select>
-            </div>
-            <div class="chip-group" id="kind-checks" aria-label="Node kind filter"></div>
-            <div class="chip-group" id="mode-checks" aria-label="Search mode">
-              <label class="toggle-pill"><input type="checkbox" id="opt-any"> any word (OR)</label>
-              <label class="toggle-pill"><input type="checkbox" id="opt-strict"> strict keyword</label>
-              <label class="toggle-pill"><input type="checkbox" id="opt-nosem"> keyword only</label>
-            </div>
-          </fieldset>
+          </details>
         </form>
       </search>
 
@@ -882,20 +1241,23 @@
       </div>
 
       <div class="scroll-pane" id="results">
-        <div class="empty-state">Select an index above, inspect the parsed file on the right, and type keywords or a sentence to see what matches and why.</div>
+        <div class="empty-state">Type keywords or a sentence above to search across code, JSON records, and docs. Click any result (or press ArrowUp / ArrowDown) to inspect it on the right.</div>
       </div>
     </section>
 
-    <section class="pane-graph" aria-label="Relation and breakdown graph">
+    <div class="splitter-h" id="splitter-h" title="Drag to resize graph panel"></div>
+
+    <section class="pane-graph" id="pane-graph" aria-label="Relation and breakdown graph">
       <div class="graph-bar">
+        <button type="button" id="g-toggle" title="Collapse or expand graph panel">&#9660; Graph</button>
         <button type="button" id="g-file" title="Show every parsed node and relation for the active file">File Tree</button>
-        <button type="button" id="g-docs" title="Index-wide docs & JSON overview">Docs</button>
+        <button type="button" id="g-docs" title="Index-wide docs &amp; JSON overview">Docs</button>
         <button type="button" id="g-runtime" title="Index-wide runtime code overview">Runtime</button>
         <button type="button" id="g-hit" title="Center graph on selected node">Hit Focus</button>
         <button type="button" id="g-d1" aria-pressed="true">d=1</button>
         <button type="button" id="g-d2" aria-pressed="false">d=2</button>
         <button type="button" id="g-d3" aria-pressed="false">d=3</button>
-        <span id="gstat" style="margin-inline-start:auto; font-size:0.74rem; color:var(--fg-muted);"></span>
+        <span id="gstat" style="margin-inline-start:auto; font-size:0.71rem; color:var(--fg-muted);"></span>
       </div>
       <div id="graph"></div>
       <div class="graph-foot">
@@ -904,6 +1266,8 @@
       </div>
     </section>
   </div>
+
+  <div class="splitter-v" id="splitter-v" title="Drag to resize left/right columns"></div>
 
   <!-- RIGHT COLUMN: 1 full-height row showing Source Matches + Parsed Anatomy + Relations -->
   <section class="col-right" aria-labelledby="data-title">
@@ -918,14 +1282,24 @@
     </div>
 
     <div class="tablist" role="tablist" aria-label="Inspector views">
-      <button type="button" role="tab" id="tab-source" aria-selected="true" aria-controls="panel-source">Annotated Data &amp; Matches</button>
-      <button type="button" role="tab" id="tab-anatomy" aria-selected="false" aria-controls="panel-anatomy">Parsed Anatomy (Nodes, FTS, Vectors)</button>
-      <button type="button" role="tab" id="tab-relations" aria-selected="false" aria-controls="panel-relations">Edges &amp; Refs Table</button>
+      <button type="button" role="tab" id="tab-source" aria-selected="true">Source &amp; Matches</button>
+      <button type="button" role="tab" id="tab-anatomy" aria-selected="false">Parsed Nodes (<span id="tab-nodes-count">0</span>)</button>
+      <button type="button" role="tab" id="tab-relations" aria-selected="false">Edges &amp; Refs (<span id="tab-edges-count">0</span>)</button>
     </div>
 
     <div class="banner-selected" id="selected-banner" hidden></div>
 
     <div class="tab-panel" id="panel-source" role="tabpanel" aria-labelledby="tab-source">
+      <div class="source-window-bar" id="source-window-bar" hidden>
+        <span id="source-range-label">Lines 1-2000</span>
+        <button type="button" id="src-prev-btn" title="Load previous 1,500 lines">&larr; Prev lines</button>
+        <button type="button" id="src-next-btn" title="Load next 1,500 lines">Next lines &rarr;</button>
+        <span style="margin-inline-start:auto;display:inline-flex;align-items:center;gap:0.25rem;">
+          <label for="goto-line-input">Go to line:</label>
+          <input type="number" id="goto-line-input" min="1" placeholder="L#">
+          <button type="button" id="goto-line-btn">Jump</button>
+        </span>
+      </div>
       <div class="scroll-pane source-view" id="source-lines">
         <div class="empty-state">Waiting for file inspection data...</div>
       </div>
@@ -960,12 +1334,26 @@ const EDGE_COLOR = {
   INHERITS: '#f2c94c', ANNOTATES: '#9ca3af', LINKS_TO: '#f2994a', CONNECTS_TO: '#38bdf8'
 };
 const KIND_FILTERS = ['section', 'record', 'tag', 'file', 'function', 'class', 'method', 'comment'];
+const SRC_LABEL = {
+  keyword: 'KW',
+  vec_comment: 'Vec:Doc',
+  vec_function_name: 'Vec:Symbol',
+  vec_function: 'Vec:Code',
+  vec_filename: 'Vec:File',
+  vec_image: 'Vec:Img',
+  'vec:comment': 'Vec:Doc',
+  'vec:function_name': 'Vec:Symbol',
+  'vec:function': 'Vec:Code',
+  'vec:filename': 'Vec:File',
+  'vec:image': 'Vec:Img'
+};
 
 const state = {
   indexId: '',
   indexes: [],
   filePath: '',
   files: [],
+  totalFiles: 0,
   inspectData: null,
   sourceLines: [],
   sourceStart: 1,
@@ -978,6 +1366,7 @@ const state = {
   tokens: [],
   selectedNodeId: null,
   graphMode: 'file',
+  graphCollapsed: false,
   depth: 1,
   activeTab: 'source',
   nodes: null,
@@ -1017,7 +1406,10 @@ KIND_FILTERS.forEach(k => {
   cb.type = 'checkbox';
   cb.value = k;
   cb.name = 'kind';
-  cb.addEventListener('change', () => runSearch());
+  cb.addEventListener('change', () => {
+    updateFilterSummaryBadge();
+    runSearch(true);
+  });
   lbl.append(cb, k);
   $('kind-checks').appendChild(lbl);
 });
@@ -1056,6 +1448,53 @@ TABS.forEach((t, idx) => {
   });
 });
 
+// Resizable splitters (left/right column + search/graph height)
+(function initSplitters() {
+  const vSplit = $('splitter-v');
+  const hSplit = $('splitter-h');
+  let mode = null;
+
+  vSplit.addEventListener('mousedown', e => {
+    e.preventDefault();
+    mode = 'v';
+    vSplit.classList.add('dragging');
+  });
+  hSplit.addEventListener('mousedown', e => {
+    e.preventDefault();
+    if (state.graphCollapsed) toggleGraphCollapsed(false);
+    mode = 'h';
+    hSplit.classList.add('dragging');
+  });
+  window.addEventListener('mousemove', e => {
+    if (!mode) return;
+    if (mode === 'v') {
+      const pct = Math.max(25, Math.min(72, (e.clientX / window.innerWidth) * 100));
+      document.documentElement.style.setProperty('--left-col-w', `${pct.toFixed(1)}vw`);
+    } else if (mode === 'h') {
+      const colRect = $('col-left').getBoundingClientRect();
+      const graphH = Math.max(80, Math.min(colRect.height - 200, colRect.bottom - e.clientY));
+      document.documentElement.style.setProperty('--graph-h', `${Math.round(graphH)}px`);
+    }
+  });
+  window.addEventListener('mouseup', () => {
+    if (!mode) return;
+    vSplit.classList.remove('dragging');
+    hSplit.classList.remove('dragging');
+    mode = null;
+    if (state.network) state.network.redraw();
+  });
+})();
+
+function toggleGraphCollapsed(forceState) {
+  state.graphCollapsed = typeof forceState === 'boolean' ? forceState : !state.graphCollapsed;
+  $('pane-graph').classList.toggle('collapsed', state.graphCollapsed);
+  $('g-toggle').innerHTML = state.graphCollapsed ? '&#9654; Graph' : '&#9660; Graph';
+  if (!state.graphCollapsed && state.network) {
+    setTimeout(() => state.network.redraw(), 30);
+  }
+}
+$('g-toggle').addEventListener('click', () => toggleGraphCollapsed());
+
 // Highlight token substrings safely without HTML injection
 function buildHighlightedFragment(text, tokens) {
   const frag = document.createDocumentFragment();
@@ -1081,6 +1520,69 @@ function buildHighlightedFragment(text, tokens) {
 function getSelectedKinds() {
   return Array.from($('kind-checks').querySelectorAll('input:checked')).map(c => c.value);
 }
+
+function updateFilterSummaryBadge() {
+  const badges = [];
+  const part = $('part-select').value;
+  badges.push(part ? `part:${part}` : 'All parts');
+  const lang = $('lang-select').value;
+  if (lang) badges.push(`lang:${lang}`);
+  const kinds = getSelectedKinds();
+  if (kinds.length) badges.push(`kinds:${kinds.join(',')}`);
+  const pathPfx = $('path-prefix-input').value.trim();
+  if (pathPfx) badges.push(`path:${pathPfx}`);
+  const notPath = $('not-path-input').value.trim();
+  if (notPath) badges.push(`-path:${notPath}`);
+  const must = $('must-input').value.trim();
+  if (must) badges.push(`+must:${must}`);
+  const should = $('should-input').value.trim();
+  if (should) badges.push(`~should:${should}`);
+  const notT = $('not-input').value.trim();
+  if (notT) badges.push(`-not:${notT}`);
+  if ($('opt-nosem').checked) badges.push('KW-only');
+  else if ($('opt-strict').checked) badges.push('Strict KW');
+  else badges.push('Hybrid RRF');
+  if ($('opt-any').checked) badges.push('OR');
+  if ($('opt-rerank').checked) badges.push('Rerank');
+  $('filter-summary-badge').textContent = badges.join(' · ');
+}
+
+$('reset-filters-btn').addEventListener('click', () => {
+  $('part-select').value = '';
+  $('lang-select').value = '';
+  $('path-prefix-input').value = '';
+  $('not-path-input').value = '';
+  $('must-input').value = '';
+  $('should-input').value = '';
+  $('not-input').value = '';
+  $('opt-any').checked = false;
+  $('opt-strict').checked = false;
+  $('opt-nosem').checked = false;
+  $('opt-rerank').checked = false;
+  $('kind-checks').querySelectorAll('input:checked').forEach(c => { c.checked = false; });
+  updateFilterSummaryBadge();
+  runSearch(true);
+});
+
+// Global '/' shortcut to focus search, plus ArrowUp/ArrowDown result browsing
+document.addEventListener('keydown', e => {
+  const tag = (e.target && e.target.tagName) || '';
+  const inInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+  if (e.key === '/' && !inInput && !e.ctrlKey && !e.metaKey) {
+    e.preventDefault();
+    $('q').focus();
+    $('q').select();
+    return;
+  }
+  if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && e.target === $('q') && state.hits.length) {
+    e.preventDefault();
+    const curIdx = state.hits.findIndex(h => h.id === state.selectedNodeId);
+    const nextIdx = e.key === 'ArrowDown'
+      ? Math.min(state.hits.length - 1, curIdx + 1)
+      : Math.max(0, curIdx <= 0 ? 0 : curIdx - 1);
+    if (state.hits[nextIdx]) selectHitOrNode(state.hits[nextIdx]);
+  }
+});
 
 // IME-safe Enter submit + debounced live Regex-Tester reactivity
 $('q').addEventListener('keydown', e => {
@@ -1110,8 +1612,18 @@ $('clear-btn').addEventListener('click', () => {
   $('selected-banner').hidden = true;
   refreshVisualMatches();
 });
-['part-select', 'lang-select', 'opt-any', 'opt-strict', 'opt-nosem'].forEach(id => {
-  $(id).addEventListener('change', () => runSearch(true));
+['part-select', 'lang-select', 'opt-any', 'opt-strict', 'opt-nosem', 'opt-rerank'].forEach(id => {
+  $(id).addEventListener('change', () => {
+    updateFilterSummaryBadge();
+    runSearch(true);
+  });
+});
+['path-prefix-input', 'not-path-input', 'must-input', 'should-input', 'not-input'].forEach(id => {
+  $(id).addEventListener('input', () => {
+    updateFilterSummaryBadge();
+    clearTimeout(state.debounceTimer);
+    state.debounceTimer = setTimeout(() => runSearch(), 260);
+  });
 });
 
 $('index-select').addEventListener('change', async () => {
@@ -1119,10 +1631,190 @@ $('index-select').addEventListener('change', async () => {
   await onIndexChanged();
 });
 
-$('file-select').addEventListener('change', async () => {
-  state.filePath = $('file-select').value;
+let fileSearchTimer = null;
+let fileDropCandidates = [];
+let fileDropActiveIdx = 0;
+
+function syncFileInputDisplay(relPath) {
+  state.filePath = relPath || '';
+  $('file-select').value = state.filePath;
+  if (document.activeElement !== $('file-search')) {
+    $('file-search').value = state.filePath;
+  }
+}
+
+async function pickInspectedFile(relPath) {
+  if (!relPath) return;
+  state.filePath = relPath;
+  $('file-search').value = relPath;
+  $('file-select').value = relPath;
+  closeFileDropdown();
   await loadInspectedFile(state.filePath);
   if (state.graphMode === 'file') await loadFileGraph(state.filePath);
+}
+
+function closeFileDropdown() {
+  $('file-dropdown').hidden = true;
+}
+
+function renderFileOptions(filesToShow, openMenu = false) {
+  const drop = $('file-dropdown');
+  const totalKnown = state.totalFiles || (state.files ? state.files.length : 0);
+  const hint = $('file-count-hint');
+  if (hint) {
+    hint.textContent = `(${filesToShow.length}/${totalKnown})`;
+  }
+  const MAX_RENDER = 120;
+  fileDropCandidates = filesToShow.slice(0, MAX_RENDER);
+  const curIdx = fileDropCandidates.findIndex(f => f.rel_path === state.filePath);
+  fileDropActiveIdx = curIdx >= 0 ? curIdx : 0;
+
+  drop.replaceChildren();
+  if (!fileDropCandidates.length) {
+    const empty = el('div', 'file-opt');
+    empty.style.cursor = 'default';
+    empty.appendChild(el('span', 'file-opt-meta', 'No matching indexed files'));
+    drop.appendChild(empty);
+  } else {
+    fileDropCandidates.forEach((f, idx) => {
+      const row = el('div', 'file-opt' + (idx === fileDropActiveIdx ? ' active' : ''));
+      row.setAttribute('role', 'option');
+      row.dataset.path = f.rel_path;
+      row.appendChild(el('span', 'file-opt-path', f.rel_path));
+      const metaText = f.node_count != null
+        ? `${f.language || 'file'} · ${f.node_count}n`
+        : `${f.language || 'file'}`;
+      row.appendChild(el('span', 'file-opt-meta', metaText));
+      row.addEventListener('mousedown', e => {
+        e.preventDefault();
+        pickInspectedFile(f.rel_path);
+      });
+      drop.appendChild(row);
+    });
+    if (filesToShow.length > MAX_RENDER) {
+      const more = el('div', 'file-opt');
+      more.style.cursor = 'default';
+      more.appendChild(el('span', 'file-opt-meta', `+${filesToShow.length - MAX_RENDER} more matches (keep typing to narrow)...`));
+      drop.appendChild(more);
+    }
+  }
+  if (openMenu) {
+    drop.hidden = false;
+  }
+}
+
+function updateFileDropHighlight() {
+  const rows = $('file-dropdown').querySelectorAll('.file-opt[data-path]');
+  rows.forEach((r, idx) => {
+    r.classList.toggle('active', idx === fileDropActiveIdx);
+    if (idx === fileDropActiveIdx) {
+      r.scrollIntoView({ block: 'nearest' });
+    }
+  });
+}
+
+function filterLocalFiles(rawQuery) {
+  const tokens = (rawQuery || '').toLowerCase().replace(/\\/g, '/').split(/\s+/).filter(Boolean);
+  if (!tokens.length) return state.files || [];
+  return (state.files || []).filter(f => {
+    const hay = `${f.rel_path} ${f.language || ''}`.toLowerCase();
+    return tokens.every(t => hay.includes(t));
+  });
+}
+
+$('file-search').addEventListener('focus', () => {
+  $('file-search').select();
+  const q = $('file-search').value.trim();
+  const matches = (q && q !== state.filePath) ? filterLocalFiles(q) : (state.files || []);
+  renderFileOptions(matches, true);
+});
+
+$('file-drop-btn').addEventListener('click', () => {
+  const drop = $('file-dropdown');
+  if (!drop.hidden) {
+    closeFileDropdown();
+  } else {
+    renderFileOptions(state.files || [], true);
+    $('file-search').focus();
+  }
+});
+
+document.addEventListener('mousedown', e => {
+  const wrap = $('file-picker-wrap');
+  if (wrap && !wrap.contains(e.target)) {
+    closeFileDropdown();
+    if (!$('file-search').value.trim() && state.filePath) {
+      $('file-search').value = state.filePath;
+    }
+  }
+});
+
+$('file-search').addEventListener('input', () => {
+  const q = $('file-search').value.trim();
+  const localMatches = filterLocalFiles(q);
+  renderFileOptions(localMatches, true);
+
+  clearTimeout(fileSearchTimer);
+  if (!q) return;
+  fileSearchTimer = setTimeout(async () => {
+    try {
+      const known = new Set((state.files || []).map(f => f.rel_path));
+      const [fRes, sRes] = await Promise.all([
+        api('/api/files?' + qsIndex({ path: q, limit: 200 })).catch(() => ({ files: [] })),
+        api('/api/search?' + qsIndex({ q, part: 'filename', any: '1', strict: '1', semantic: '0', limit: 60 })).catch(() => ({ results: [] }))
+      ]);
+      let added = 0;
+      (fRes.files || []).forEach(f => {
+        if (f.rel_path && !known.has(f.rel_path)) {
+          known.add(f.rel_path);
+          state.files.push(f);
+          added++;
+        }
+      });
+      (sRes.results || []).forEach(r => {
+        if (r.file && !known.has(r.file)) {
+          known.add(r.file);
+          state.files.push({ rel_path: r.file, language: r.language || r.signature || 'file', node_count: null });
+          added++;
+        }
+      });
+      if (added > 0) {
+        state.files.sort((a, b) => a.rel_path.localeCompare(b.rel_path));
+        const refreshed = filterLocalFiles($('file-search').value.trim());
+        renderFileOptions(refreshed, !$('file-dropdown').hidden);
+      }
+    } catch (_e) {}
+  }, 180);
+});
+
+$('file-search').addEventListener('keydown', async (e) => {
+  const drop = $('file-dropdown');
+  if (e.key === 'ArrowDown') {
+    e.preventDefault();
+    if (drop.hidden) {
+      renderFileOptions(filterLocalFiles($('file-search').value.trim()), true);
+    } else if (fileDropCandidates.length) {
+      fileDropActiveIdx = (fileDropActiveIdx + 1) % fileDropCandidates.length;
+      updateFileDropHighlight();
+    }
+  } else if (e.key === 'ArrowUp') {
+    e.preventDefault();
+    if (drop.hidden) {
+      renderFileOptions(filterLocalFiles($('file-search').value.trim()), true);
+    } else if (fileDropCandidates.length) {
+      fileDropActiveIdx = (fileDropActiveIdx - 1 + fileDropCandidates.length) % fileDropCandidates.length;
+      updateFileDropHighlight();
+    }
+  } else if (e.key === 'Escape') {
+    closeFileDropdown();
+    $('file-search').value = state.filePath || '';
+  } else if (e.key === 'Enter') {
+    e.preventDefault();
+    const chosen = fileDropCandidates[fileDropActiveIdx] || fileDropCandidates[0];
+    if (chosen && chosen.rel_path) {
+      await pickInspectedFile(chosen.rel_path);
+    }
+  }
 });
 
 $('opt-wrap').addEventListener('change', () => {
@@ -1131,6 +1823,38 @@ $('opt-wrap').addEventListener('change', () => {
 ['node-filter', 'only-matched', 'hide-sentences'].forEach(id => {
   const evt = id === 'node-filter' ? 'input' : 'change';
   $(id).addEventListener(evt, () => renderAnatomy());
+});
+
+// Source line window navigation (Prev / Next 1,500 lines + Go to line)
+$('src-prev-btn').addEventListener('click', async () => {
+  if (!state.filePath) return;
+  const newStart = Math.max(1, (state.sourceStart || 1) - 1500);
+  await loadInspectedFile(state.filePath, newStart);
+});
+$('src-next-btn').addEventListener('click', async () => {
+  if (!state.filePath) return;
+  const newStart = Math.min(Math.max(1, (state.sourceTotal || 1) - 200), (state.sourceStart || 1) + 1500);
+  await loadInspectedFile(state.filePath, newStart);
+});
+async function jumpToSourceLine() {
+  const targetLn = parseInt($('goto-line-input').value, 10);
+  if (!targetLn || targetLn < 1 || !state.filePath) return;
+  if (targetLn < state.sourceStart || targetLn > state.sourceEnd) {
+    await loadInspectedFile(state.filePath, Math.max(1, targetLn - 150));
+  }
+  const lineEl = $('source-lines').querySelector(`.src-line[data-line="${targetLn}"]`);
+  if (lineEl) {
+    document.querySelectorAll('.src-line.line-focus').forEach(x => x.classList.remove('line-focus'));
+    lineEl.classList.add('line-focus');
+    lineEl.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }
+}
+$('goto-line-btn').addEventListener('click', jumpToSourceLine);
+$('goto-line-input').addEventListener('keydown', e => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    jumpToSourceLine();
+  }
 });
 
 async function loadIndexes() {
@@ -1151,25 +1875,51 @@ async function loadIndexes() {
   state.indexId = sel.value;
 }
 
+function renderTopStats(st) {
+  const box = $('stats-pill');
+  box.replaceChildren();
+  box.appendChild(el('span', 'stat-chip', `${Number(st.files || 0).toLocaleString()} files`));
+  box.appendChild(el('span', 'stat-chip', `${Number(st.nodes || 0).toLocaleString()} nodes`));
+  box.appendChild(el('span', 'stat-chip', `${Number(st.edges || 0).toLocaleString()} edges`));
+  let cov = 'n/a';
+  if (typeof st.active_coverage_pct === 'number') {
+    cov = `${st.active_coverage_pct}%`;
+  } else if (st.active_coverage_pct && typeof st.active_coverage_pct === 'object') {
+    const vals = Object.values(st.active_coverage_pct).filter(v => typeof v === 'number');
+    if (vals.length) {
+      cov = `${Math.round(vals.reduce((a, b) => a + b, 0) / vals.length)}%`;
+    }
+  } else if (st.vectors_by_part) {
+    const totVecs = Object.values(st.vectors_by_part).reduce((a, b) => a + Number(b || 0), 0);
+    cov = `${totVecs.toLocaleString()}`;
+  }
+  const modelShort = (st.embed_model || 'vec').replace(/^(text-embedding-)?qwen3-embedding-/i, 'qwen3-');
+  const vecChip = el('span', 'stat-chip', `${modelShort}: ${cov} vec`);
+  if (st.vectors_by_part) {
+    vecChip.title = Object.entries(st.vectors_by_part).map(([k, v]) => `${k}: ${Number(v).toLocaleString()}`).join(' | ');
+  }
+  box.appendChild(vecChip);
+  if (st.stale_models && Object.keys(st.stale_models).length) {
+    const staleCount = Object.values(st.stale_models).reduce((a, b) => a + b, 0);
+    const w = el('span', 'stat-chip warn', `${Number(staleCount).toLocaleString()} stale vecs`);
+    w.title = st.stale_model_warning || 'Run codesearch embed --prune-stale to reclaim space';
+    box.appendChild(w);
+  }
+}
+
 async function onIndexChanged() {
   const [st, fdata] = await Promise.all([
     api('/api/stats?' + qsIndex()),
-    api('/api/files?' + qsIndex({ limit: 400 }))
+    api('/api/files?' + qsIndex({ limit: 2000 }))
   ]);
-  const parts = Object.entries(st.vectors_by_part || {}).map(([k, v]) => `${k}:${v}`).join(' ');
-  $('stats-pill').textContent = `${st.files} files | ${st.nodes} nodes | ${st.edges} edges | vec [${parts || 'none'}]`;
+  renderTopStats(st);
 
   state.files = fdata.files || [];
-  const fsel = $('file-select');
-  fsel.replaceChildren();
-  state.files.forEach(f => {
-    const opt = el('option', null, `${f.rel_path} (${f.language}, ${f.node_count} nodes)`);
-    opt.value = f.rel_path;
-    fsel.appendChild(opt);
-  });
+  state.totalFiles = fdata.total || st.files || state.files.length;
   state.filePath = state.files[0] ? state.files[0].rel_path : '';
+  syncFileInputDisplay(state.filePath);
+  renderFileOptions(state.files, false);
   if (state.filePath) {
-    fsel.value = state.filePath;
     await loadInspectedFile(state.filePath);
     if (state.files.length <= 5 || state.graphMode === 'file') {
       state.graphMode = 'file';
@@ -1204,16 +1954,31 @@ async function loadInspectedFile(relPath, startLine = 1) {
 
   const f = insp.file || {};
   const totalNodes = insp.total_nodes ?? f.node_count ?? (insp.nodes || []).length;
+  const totalEdges = (insp.edges || []).length;
+  const totalRefs = (insp.refs || []).length;
   $('data-title').textContent = f.rel_path || relPath;
   $('data-meta').textContent =
-    `${f.language || ''} | ${f.lines || state.sourceTotal || 0} lines | ${totalNodes} nodes` +
-    (insp.truncated ? ` (anatomy shows first ${(insp.nodes || []).length})` : '') +
-    ` | ${(insp.edges || []).length} edges | ${(insp.refs || []).length} raw refs`;
+    `${f.language || ''} · ${Number(f.lines || state.sourceTotal || 0).toLocaleString()} lines · ${totalNodes} nodes` +
+    (insp.truncated ? ` (first ${(insp.nodes || []).length} loaded)` : '') +
+    ` · ${totalEdges} edges · ${totalRefs} refs`;
+
+  $('tab-nodes-count').textContent = String(totalNodes);
+  $('tab-edges-count').textContent = String(totalEdges + totalRefs);
+
+  const winBar = $('source-window-bar');
+  if (!state.isImage && state.sourceTotal > 0) {
+    winBar.hidden = false;
+    $('source-range-label').textContent = `Showing lines ${state.sourceStart.toLocaleString()}-${state.sourceEnd.toLocaleString()} of ${state.sourceTotal.toLocaleString()}`;
+    $('src-prev-btn').disabled = state.sourceStart <= 1;
+    $('src-next-btn').disabled = state.sourceEnd >= state.sourceTotal;
+  } else {
+    winBar.hidden = true;
+  }
 
   if (state.sourceAbs) {
     const absNorm = state.sourceAbs.replace(/\\/g, '/');
     const a = $('vsl');
-    a.href = 'vscode://file/' + absNorm + ':1:1';
+    a.href = 'vscode://file/' + absNorm + ':' + state.sourceStart + ':1';
     a.hidden = false;
     $('vsb').hidden = false;
     $('vsb').onclick = async () => {
@@ -1221,7 +1986,7 @@ async function loadInspectedFile(relPath, startLine = 1) {
         const res = await fetch('/api/open', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ path: relPath, line: 1, index: state.indexId })
+          body: JSON.stringify({ path: relPath, line: state.sourceStart || 1, index: state.indexId })
         });
         const j = await res.json();
         $('status').textContent = j.ok ? `Opened ${j.opened}` : j.error;
@@ -1237,8 +2002,10 @@ async function loadInspectedFile(relPath, startLine = 1) {
 
 async function runSearch(immediate) {
   const q = $('q').value.trim();
-  if (!q) {
-    if (immediate) $('status').textContent = 'Type a query to run search.';
+  const mustVal = $('must-input').value.trim();
+  const shouldVal = $('should-input').value.trim();
+  if (!q && !mustVal && !shouldVal) {
+    if (immediate) $('status').textContent = 'Type a query or must/should terms to run search.';
     return;
   }
   const mySeq = ++state.searchSeq;
@@ -1249,9 +2016,18 @@ async function runSearch(immediate) {
   if (lang) params.append('lang', lang);
   const part = $('part-select').value;
   if (part) params.set('part', part);
+  const pathPfx = $('path-prefix-input').value.trim();
+  if (pathPfx) params.set('path', pathPfx);
+  const notPath = $('not-path-input').value.trim();
+  if (notPath) params.set('not_path', notPath);
+  if (mustVal) params.set('must', mustVal);
+  if (shouldVal) params.set('should', shouldVal);
+  const notVal = $('not-input').value.trim();
+  if (notVal) params.set('not', notVal);
   if ($('opt-any').checked) params.set('any', '1');
   if ($('opt-strict').checked) params.set('strict', '1');
   if ($('opt-nosem').checked) params.set('semantic', '0');
+  if ($('opt-rerank').checked) params.set('rerank', '1');
 
   $('status').textContent = 'Searching...';
   let data;
@@ -1279,11 +2055,18 @@ async function runSearch(immediate) {
   if (t.kw_ms != null) tParts.push(`kw ${t.kw_ms}ms`);
   if (t.embed_query_ms != null) tParts.push(`embed ${t.embed_query_ms}ms`);
   if (t.vec_dot_ms != null) tParts.push(`vec ${t.vec_dot_ms}ms`);
+  if (t.rerank_ms != null) tParts.push(`rerank ${t.rerank_ms}ms`);
   if (t.total_ms != null) tParts.push(`total ${t.total_ms}ms`);
   $('timing-strip').textContent = tParts.join(' | ');
 
   renderResults();
-  refreshVisualMatches();
+  // Auto-select #1 hit on explicit submit/Enter or when current file has zero hits
+  const hasHitInCurrentFile = state.hits.some(h => h.file === state.filePath);
+  if (state.hits.length && (immediate || !hasHitInCurrentFile)) {
+    await selectHitOrNode(state.hits[0]);
+  } else {
+    refreshVisualMatches();
+  }
 }
 
 function renderResults() {
@@ -1302,25 +2085,58 @@ function renderResults() {
     kb.style.background = KIND_COLOR[h.kind] || '#999';
     head.appendChild(kb);
     const localName = h.qualified_name.includes('::') ? h.qualified_name.split('::').slice(1).join('::') : h.name;
-    head.appendChild(el('span', 'hit-name', localName || h.file));
-    head.appendChild(el('span', 'hit-loc', `${h.file}:L${h.line_start}${h.line_end !== h.line_start ? '-' + h.line_end : ''}`));
+    const nameSpan = el('span', 'hit-name', localName || h.file);
+    nameSpan.title = h.qualified_name || h.name || h.file;
+    head.appendChild(nameSpan);
+    const locText = `${h.file}:L${h.line_start}${h.line_end !== h.line_start ? '-' + h.line_end : ''}`;
+    const locSpan = el('span', 'hit-loc', locText);
+    locSpan.title = locText;
+    head.appendChild(locSpan);
     card.appendChild(head);
 
     if (h.docstring || h.source) {
       const snip = el('div', 'hit-doc');
-      snip.appendChild(buildHighlightedFragment((h.docstring || h.source || '').slice(0, 320), state.tokens));
+      snip.appendChild(buildHighlightedFragment((h.docstring || h.source || '').slice(0, 280), state.tokens));
       card.appendChild(snip);
     }
 
     const why = el('div', 'hit-why');
     const ranks = h.ranks || {};
-    const rankEntries = Object.entries(ranks);
-    if (rankEntries.length) {
-      rankEntries.forEach(([srcName, info]) => {
-        why.appendChild(el('span', 'match-pill', `${srcName} #${info.rank} (${info.raw})`));
-      });
+    const kwInfo = ranks.keyword || null;
+    const vecEntries = Object.entries(ranks).filter(([k]) => k !== 'keyword');
+
+    // Green group: Keyword (FTS5)
+    const kwGrp = el('span', 'match-group kw-group' + (kwInfo ? '' : ' miss'));
+    kwGrp.appendChild(el('span', 'match-group-lbl', 'Keyword'));
+    if (kwInfo) {
+      kwGrp.appendChild(el('span', null, `#${kwInfo.rank}`));
     } else {
-      (h.matched || []).forEach(m => why.appendChild(el('span', 'match-pill', m)));
+      kwGrp.appendChild(el('span', null, 'no match'));
+    }
+    why.appendChild(kwGrp);
+
+    // Blue group: Semantic (Vector)
+    const semGrp = el('span', 'match-group sem-group' + (vecEntries.length ? '' : ' miss'));
+    semGrp.appendChild(el('span', 'match-group-lbl', 'Semantic'));
+    if (vecEntries.length) {
+      if (h.sim != null) {
+        semGrp.appendChild(el('span', null, `${Math.round(h.sim * 100)}%`));
+      }
+      const partSummary = vecEntries
+        .sort((a, b) => (b[1].raw || 0) - (a[1].raw || 0))
+        .map(([k, info]) => {
+          const shortPart = (SRC_LABEL[k] || k).replace(/^Vec:/, '');
+          return `${shortPart} ${Math.round((info.raw || 0) * 100)}% (#${info.rank})`;
+        })
+        .join(' · ');
+      semGrp.appendChild(el('span', null, partSummary));
+    } else {
+      semGrp.appendChild(el('span', null, 'no vector hit'));
+    }
+    why.appendChild(semGrp);
+
+    if (h.rerank_score != null) {
+      why.appendChild(el('span', 'match-pill sim-pill', `Rerank ${h.rerank_score}`));
     }
     why.appendChild(el('span', 'rel-summary', `RRF ${h.score}`));
     card.appendChild(why);
@@ -1334,30 +2150,25 @@ async function selectHitOrNode(h) {
   state.selectedNodeId = h.id;
   document.querySelectorAll('.hit.sel').forEach(x => x.classList.remove('sel'));
   const hitCard = $('results').querySelector(`.hit[data-id="${h.id}"]`);
-  if (hitCard) hitCard.classList.add('sel');
+  if (hitCard) {
+    hitCard.classList.add('sel');
+    hitCard.scrollIntoView({ block: 'nearest' });
+  }
 
   const targetFile = h.file;
   const hitLn = h.line_start || 1;
   if (targetFile && targetFile !== state.filePath) {
-    state.filePath = targetFile;
-    if ($('file-select').querySelector(`option[value="${CSS.escape(targetFile)}"]`)) {
-      $('file-select').value = targetFile;
-    }
+    syncFileInputDisplay(targetFile);
     await loadInspectedFile(targetFile, Math.max(1, hitLn - 150));
   } else if (hitLn < state.sourceStart || hitLn > state.sourceEnd) {
-    const lo = Math.max(1, hitLn - 150);
-    const code = await api('/api/code?' + qsIndex({ path: state.filePath, start: lo, end: lo + 999, context: 0 }));
-    if (!code.image) {
-      state.sourceLines = code.lines || [];
-      state.sourceStart = code.start || lo;
-      state.sourceEnd = code.end || lo;
-      state.sourceTotal = code.total || state.sourceTotal;
-    }
+    await loadInspectedFile(state.filePath, Math.max(1, hitLn - 150));
   }
   updateSelectedBanner(h.id);
   refreshVisualMatches();
-  scrollSourceAndAnatomyToNode(h.id);
-  await focusGraphNode(h.id);
+  scrollSourceAndAnatomyToNode(h.id, hitLn);
+  if (!state.graphCollapsed) {
+    await focusGraphNode(h.id);
+  }
 }
 
 function updateSelectedBanner(nodeId) {
@@ -1374,18 +2185,87 @@ function updateSelectedBanner(nodeId) {
   const row1 = el('div', 'hit-head');
   const kb = el('span', 'kind-badge', n.kind);
   kb.style.background = KIND_COLOR[n.kind] || '#999';
-  row1.append(kb, el('span', 'hit-name', `#${nodeId} ${n.qualified_name}`));
+  const lineRange = n.lines ? `L${n.lines[0]}-${n.lines[1]}` : (n.line_start ? `L${n.line_start}-${n.line_end || n.line_start}` : '');
+  row1.append(kb, el('span', 'hit-name', `#${nodeId} ${n.qualified_name} (${lineRange})`));
   if (hitEntry) {
-    Object.entries(hitEntry.hit.ranks || {}).forEach(([k, info]) => {
-      row1.appendChild(el('span', 'match-pill', `${k} #${info.rank} raw=${info.raw}`));
-    });
+    const ranks = hitEntry.hit.ranks || {};
+    const hasKw = Boolean(ranks.keyword);
+    const hasVec = Object.keys(ranks).some(k => k !== 'keyword');
+    const modeText = hasKw && hasVec ? 'Hybrid (Keyword + Semantic)'
+      : hasKw ? 'Keyword Only'
+      : hasVec ? 'Semantic Only'
+      : 'Matched';
+    row1.appendChild(el('span', 'match-pill sim-pill', `Result #${hitEntry.rank} · ${modeText}`));
   }
   banner.appendChild(row1);
-  if (inspNode) {
-    const pNames = inspNode.parts.length
-      ? inspNode.parts.map(p => `${p.part}: ${p.embedded ? p.vectors.map(v => `${v.model}(${v.dim}d)`).join(',') : 'pending'}`).join(' | ')
-      : 'KEYWORD-ONLY (no vectors emitted for record/tag)';
-    banner.appendChild(el('div', 'data-meta', `FTS words: "${inspNode.fts_words || '(none)'}"  |  Vectors: ${pNames}`));
+
+  if (hitEntry || inspNode) {
+    const grid = el('div', 'explain-grid');
+
+    // Box 1: Keyword / FTS5 explanation
+    const kwBox = el('div', 'explain-box kw-box');
+    const ranks = hitEntry ? (hitEntry.hit.ranks || {}) : {};
+    const kwInfo = ranks.keyword || null;
+    const kwTitle = el('div', 'explain-title');
+    kwTitle.append(
+      el('span', null, 'Keyword Match (FTS5)'),
+      el('span', null, kwInfo ? `Rank #${kwInfo.rank} (BM25 ${kwInfo.raw})` : 'Not matched by keyword')
+    );
+    kwBox.appendChild(kwTitle);
+
+    const hayText = [
+      inspNode ? inspNode.fts_words : '',
+      inspNode ? inspNode.docstring : (hitEntry ? hitEntry.hit.docstring : ''),
+      inspNode ? inspNode.source : (hitEntry ? hitEntry.hit.source : ''),
+      n.qualified_name || ''
+    ].join(' ').toLowerCase();
+
+    if (state.tokens.length) {
+      const tokRow = el('div', 'chip-group');
+      state.tokens.forEach(tok => {
+        const hitTok = hayText.includes(tok.toLowerCase());
+        tokRow.appendChild(el('span', hitTok ? 'tok-pill' : 'tok-miss', (hitTok ? '✓ ' : '✗ ') + tok));
+      });
+      kwBox.appendChild(tokRow);
+    }
+    if (inspNode && inspNode.fts_words) {
+      kwBox.appendChild(el('div', 'data-meta', `FTS index: "${inspNode.fts_words.slice(0, 140)}${inspNode.fts_words.length > 140 ? '...' : ''}"`));
+    }
+    grid.appendChild(kwBox);
+
+    // Box 2: Semantic / Vector explanation
+    const semBox = el('div', 'explain-box sem-box');
+    const vecEntries = Object.entries(ranks).filter(([k]) => k !== 'keyword').sort((a, b) => (b[1].raw || 0) - (a[1].raw || 0));
+    const semTitle = el('div', 'explain-title');
+    semTitle.append(
+      el('span', null, 'Semantic Match (Vectors)'),
+      el('span', null, vecEntries.length
+        ? `Best ${Math.round((vecEntries[0][1].raw || 0) * 100)}% cosine`
+        : 'No vector match')
+    );
+    semBox.appendChild(semTitle);
+
+    if (vecEntries.length) {
+      vecEntries.forEach(([k, info]) => {
+        const partKey = k.replace(/^vec[:_]/, '');
+        const friendly = (SRC_LABEL[k] || k).replace(/^Vec:/, '');
+        const partObj = inspNode && inspNode.parts ? inspNode.parts.find(p => p.part === partKey) : null;
+        const preview = partObj && partObj.text ? partObj.text.replace(/\s+/g, ' ').trim().slice(0, 110) : '';
+        const line = el('div', 'data-meta');
+        line.append(
+          el('span', 'match-pill sim-pill', `${friendly}: ${Math.round((info.raw || 0) * 100)}% (#${info.rank})`),
+          preview ? el('span', null, ` "${preview}${partObj.text.length > 110 ? '...' : ''}"`) : ''
+        );
+        semBox.appendChild(line);
+      });
+    } else if (inspNode && inspNode.parts && inspNode.parts.length) {
+      semBox.appendChild(el('div', 'data-meta', `Has ${inspNode.parts.length} vector part(s) (${inspNode.parts.map(p => p.part).join(', ')}), none in top semantic hits.`));
+    } else {
+      semBox.appendChild(el('div', 'data-meta', 'Keyword-only node (no semantic vectors emitted).'));
+    }
+    grid.appendChild(semBox);
+
+    banner.appendChild(grid);
   }
   banner.hidden = false;
 }
@@ -1415,19 +2295,22 @@ function renderSourceView() {
   });
 
   const selectedNode = nodes.find(n => n.id === state.selectedNodeId);
+  const selectedHit = state.hitById.get(state.selectedNodeId)?.hit;
+  const focusStart = selectedNode ? selectedNode.lines[0] : (selectedHit && selectedHit.file === state.filePath ? selectedHit.line_start : -1);
+  const focusEnd = selectedNode ? selectedNode.lines[1] : (selectedHit && selectedHit.file === state.filePath ? (selectedHit.line_end || selectedHit.line_start) : -1);
 
   state.sourceLines.forEach((lineText, idx) => {
     const lnNum = (state.sourceStart || 1) + idx;
     const lineNodes = nodesByLine.get(lnNum) || [];
     const anyHitOnLine = state.hits.some(h => h.file === state.filePath && lnNum >= h.line_start && lnNum <= h.line_end);
-    const isFocus = selectedNode && lnNum >= selectedNode.lines[0] && lnNum <= selectedNode.lines[1];
+    const isFocus = focusStart > 0 && lnNum >= focusStart && lnNum <= focusEnd;
 
     const row = el('div', 'src-line' + (anyHitOnLine ? ' line-hit' : '') + (isFocus ? ' line-focus' : ''));
     row.dataset.line = lnNum;
     row.appendChild(el('span', 'ln-num', String(lnNum)));
 
     const codeCell = el('span', 'ln-code');
-    if (isFocus && selectedNode.docstring && lineText.includes(selectedNode.docstring)) {
+    if (isFocus && selectedNode && selectedNode.docstring && lineText.includes(selectedNode.docstring)) {
       const pos = lineText.indexOf(selectedNode.docstring);
       const before = lineText.slice(0, pos);
       const matchStr = lineText.slice(pos, pos + selectedNode.docstring.length);
@@ -1510,9 +2393,12 @@ function renderAnatomy() {
     head.appendChild(el('span', 'nc-id', `#${n.id} L${n.lines[0]}-${n.lines[1]}`));
     head.appendChild(el('span', 'nc-qname', n.qualified_name));
     if (hitInfo) {
-      head.appendChild(el('span', 'match-pill', `MATCH #${hitInfo.rank} (RRF ${hitInfo.hit.score})`));
+      head.appendChild(el('span', 'match-pill', `MATCH #${hitInfo.rank} (score ${hitInfo.hit.score})`));
+      if (hitInfo.hit.sim != null) {
+        head.appendChild(el('span', 'match-pill sim-pill', `${Math.round(hitInfo.hit.sim * 100)}% sim`));
+      }
       Object.entries(hitInfo.hit.ranks || {}).forEach(([k, info]) => {
-        head.appendChild(el('span', 'match-pill', `${k}: #${info.rank} (${info.raw})`));
+        head.appendChild(el('span', 'match-pill', `${SRC_LABEL[k] || k}: #${info.rank} (${info.raw})`));
       });
     }
     const focusBtn = el('button', null, 'Focus in Graph');
@@ -1548,7 +2434,7 @@ function renderAnatomy() {
       n.parts.forEach(p => {
         const pb = el('div', 'part-box');
         const pm = el('div', 'part-meta');
-        pm.appendChild(el('span', 'part-badge', `part[${p.part}]`));
+        pm.appendChild(el('span', 'part-badge', `Vector Part: ${p.part}`));
         const vecTxt = p.vectors.length ? p.vectors.map(v => `${v.model} (${v.dim}d)`).join(', ') : 'NOT EMBEDDED yet';
         pm.appendChild(el('span', p.vectors.length ? 'vec-ok' : 'vec-none', vecTxt));
         pb.appendChild(pm);
@@ -1558,7 +2444,7 @@ function renderAnatomy() {
         card.appendChild(pb);
       });
     } else {
-      card.appendChild(el('div', 'data-meta', 'Vectors: KEYWORD-ONLY (record/tag nodes are indexed in FTS5 only so scalars never outrank prose vectors)'));
+      card.appendChild(el('div', 'data-meta', 'Embeddings: Keyword-only (record/tag nodes are indexed in FTS5 only so scalar keys never outrank prose vectors)'));
     }
 
     const rels = edgeByNode.get(n.id) || [];
@@ -1626,13 +2512,14 @@ function inspectParsedNode(nodeId, jumpToAnatomy = false) {
   refreshVisualMatches();
   scrollSourceAndAnatomyToNode(nodeId);
   if (jumpToAnatomy) switchTab('anatomy');
-  focusGraphNode(nodeId);
+  if (!state.graphCollapsed) focusGraphNode(nodeId);
 }
 
-function scrollSourceAndAnatomyToNode(nodeId) {
+function scrollSourceAndAnatomyToNode(nodeId, fallbackLine) {
   const n = state.inspectData?.nodes?.find(x => x.id === nodeId);
-  if (n) {
-    const lineEl = $('source-lines').querySelector(`.src-line[data-line="${n.lines[0]}"]`);
+  const targetLn = n ? n.lines[0] : fallbackLine;
+  if (targetLn) {
+    const lineEl = $('source-lines').querySelector(`.src-line[data-line="${targetLn}"]`);
     if (lineEl) lineEl.scrollIntoView({ block: 'center', behavior: 'smooth' });
   }
   const cardEl = $('anatomy-list').querySelector(`.node-card[data-node-id="${nodeId}"]`);
@@ -1690,14 +2577,13 @@ function ensureNetwork() {
     const nid = p.nodes[0];
     const nodeMeta = await api('/api/node/' + nid + '?' + qsIndex());
     if (nodeMeta.file && nodeMeta.file !== state.filePath) {
-      state.filePath = nodeMeta.file;
-      if ($('file-select').querySelector(`option[value="${CSS.escape(nodeMeta.file)}"]`)) $('file-select').value = nodeMeta.file;
-      await loadInspectedFile(nodeMeta.file);
+      syncFileInputDisplay(nodeMeta.file);
+      await loadInspectedFile(nodeMeta.file, Math.max(1, (nodeMeta.line_start || 1) - 150));
     }
     state.selectedNodeId = nid;
     updateSelectedBanner(nid);
     refreshVisualMatches();
-    scrollSourceAndAnatomyToNode(nid);
+    scrollSourceAndAnatomyToNode(nid, nodeMeta.line_start);
   });
   state.network.on('doubleClick', async p => {
     if (!p.nodes.length) return;
@@ -1721,9 +2607,12 @@ function highlightGraphHits() {
     const m = state.hitById.get(item.id);
     const shouldBorder = m ? '#fde047' : '#0b0e13';
     const shouldWidth = m ? 4 : 1.5;
-    if (item.borderWidth !== shouldWidth || (item.color && item.color.border !== shouldBorder)) {
+    const cleanLabel = String(item.label || '').replace(/^#\d+\s+/, '');
+    const shouldLabel = (m ? `#${m.rank} ` : '') + cleanLabel;
+    if (item.borderWidth !== shouldWidth || (item.color && item.color.border !== shouldBorder) || item.label !== shouldLabel) {
       updates.push({
         id: item.id,
+        label: shouldLabel,
         borderWidth: shouldWidth,
         color: { ...(item.color || {}), border: shouldBorder }
       });
@@ -1783,11 +2672,21 @@ async function focusGraphNode(id) {
   });
 }
 
-$('g-file').addEventListener('click', () => loadFileGraph(state.filePath));
-$('g-docs').addEventListener('click', () => loadOverview('docs'));
-$('g-runtime').addEventListener('click', () => loadOverview('runtime'));
+$('g-file').addEventListener('click', () => {
+  if (state.graphCollapsed) toggleGraphCollapsed(false);
+  loadFileGraph(state.filePath);
+});
+$('g-docs').addEventListener('click', () => {
+  if (state.graphCollapsed) toggleGraphCollapsed(false);
+  loadOverview('docs');
+});
+$('g-runtime').addEventListener('click', () => {
+  if (state.graphCollapsed) toggleGraphCollapsed(false);
+  loadOverview('runtime');
+});
 $('g-hit').addEventListener('click', async () => {
   if (!state.selectedNodeId) return;
+  if (state.graphCollapsed) toggleGraphCollapsed(false);
   state.nodes.clear();
   await focusGraphNode(state.selectedNodeId);
 });
@@ -1796,6 +2695,7 @@ $('g-hit').addEventListener('click', async () => {
     state.depth = d;
     [1, 2, 3].forEach(k => $('g-d' + k).setAttribute('aria-pressed', k === d ? 'true' : 'false'));
     if (state.selectedNodeId) {
+      if (state.graphCollapsed) toggleGraphCollapsed(false);
       state.nodes.clear();
       await focusGraphNode(state.selectedNodeId);
     }
@@ -1803,6 +2703,7 @@ $('g-hit').addEventListener('click', async () => {
 });
 
 (async function boot() {
+  updateFilterSummaryBadge();
   await loadIndexes();
   await onIndexChanged();
   const qp = new URLSearchParams(location.search);

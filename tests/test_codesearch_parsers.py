@@ -663,5 +663,153 @@ def test_pdf_typography_headings_without_outline(tmp_path):
     assert names["Curfew Bell"]["parent"] == "Academy Handbook"
 
 
+def test_markdown_story_entity_and_path_links(tmp_path):
+    from codesearch import config, db, indexer
+
+    orig_root = config.REPO_ROOT
+    try:
+        (tmp_path / "characters" / "jake_halloway").mkdir(parents=True)
+        (tmp_path / "characters" / "kayla_jenkins").mkdir(parents=True)
+        (tmp_path / "places").mkdir()
+        (tmp_path / "scenes").mkdir()
+
+        (tmp_path / "characters" / "jake_halloway" / "profile.md").write_text(
+            "# Jake Halloway\n\n* **Age:** 17\n* **Kayla Jenkins:** Closest peer.\n",
+            encoding="utf-8",
+        )
+        (tmp_path / "characters" / "jake_halloway" / "hobbies.md").write_text(
+            "# Hobbies\n\nSkateboarding.\n",
+            encoding="utf-8",
+        )
+        (tmp_path / "characters" / "kayla_jenkins" / "profile.md").write_text(
+            "# Kayla Jenkins\n\nSharp banter.\n",
+            encoding="utf-8",
+        )
+        (tmp_path / "places" / "millwood_high.md").write_text(
+            "# Millwood High\n\nSchool campus.\n",
+            encoding="utf-8",
+        )
+        scene_path = tmp_path / "scenes" / "2016-10-18_001_cafeteria.md"
+        scene_path.write_text(
+            "# Scene: Locker Collision\n\n"
+            "[ 🗓️ Date: 2016-10-18 | 📍 Location: Millwood High - Cafeteria ]\n"
+            "**Characters Present:** Jake Halloway, Kayla Jenkins, Unknown Extra\n\n"
+            "See [hobbies](file:///characters/jake_halloway/hobbies.md).\n",
+            encoding="utf-8",
+        )
+        (tmp_path / "active_state.md").write_text(
+            "# Active State\n\n"
+            "**Active Scene File:** `scenes/2016-10-18_001_cafeteria.md`\n"
+            f"Jump to [scene](file:///{scene_path.as_posix().lstrip('/')}).\n",
+            encoding="utf-8",
+        )
+
+        config.set_root(tmp_path)
+        conn = db.connect()
+        res = indexer.index(conn, tmp_path, force=True)
+        assert res["edges"].get("LINKS_TO", 0) >= 5
+
+        links = {
+            (r["s"], r["t"], r["meta"])
+            for r in conn.execute(
+                "SELECT s.qualified_name AS s, t.qualified_name AS t, e.meta AS meta "
+                "FROM edges e JOIN nodes s ON s.id = e.source_id JOIN nodes t ON t.id = e.target_id "
+                "WHERE e.kind = 'LINKS_TO'"
+            )
+        }
+        # Entity metadata: Characters Present + Location + bold relationship bullet
+        assert ("scenes/2016-10-18_001_cafeteria.md::Scene: Locker Collision", "characters/jake_halloway/profile.md", "entity") in links
+        assert ("scenes/2016-10-18_001_cafeteria.md::Scene: Locker Collision", "characters/kayla_jenkins/profile.md", "entity") in links
+        assert ("scenes/2016-10-18_001_cafeteria.md::Scene: Locker Collision", "places/millwood_high.md", "entity") in links
+        assert ("characters/jake_halloway/profile.md::Jake Halloway", "characters/kayla_jenkins/profile.md", "entity") in links
+        # file:/// repo-relative and absolute repo URIs + backticked path
+        assert ("scenes/2016-10-18_001_cafeteria.md::Scene: Locker Collision", "characters/jake_halloway/hobbies.md", "") in links
+        assert ("active_state.md::Active State", "scenes/2016-10-18_001_cafeteria.md", "") in links
+        # Non-entity bullet (**Age:**) and unknown character must not produce bogus targets
+        assert all("age" not in t.lower() and "unknown" not in t.lower() for _, t, _ in links)
+        conn.close()
+    finally:
+        config.set_root(orig_root)
 
 
+
+
+
+
+
+
+def test_markdown_breadcrumb_and_thin_parent_coalescing():
+    """Markdown sections include file + heading breadcrumbs in comment parts and coalesce thin parent subsections."""
+    from codesearch import embedder
+    from codesearch.parsers import md_parser
+
+    src = (
+        "# Auth Guide\n\n"
+        "## OAuth2\n\n"
+        "Brief overview.\n\n"
+        "### Token Refresh\n\n"
+        "Rotate refresh tokens every seven days to prevent replay.\n\n"
+        "### Scopes\n\n"
+        "Request only least-privilege read scopes.\n"
+    )
+    res = md_parser.parse(src, "docs/auth.md")
+    by_name = {n["name"]: n for n in res["nodes"]}
+    assert "Subsections:" in by_name["OAuth2"]["docstring"]
+    assert "Token Refresh" in by_name["OAuth2"]["docstring"]
+    assert "Scopes" in by_name["OAuth2"]["docstring"]
+
+    leaf = by_name["Token Refresh"]
+    parts = embedder.part_texts({
+        "kind": leaf["kind"],
+        "name": leaf["name"],
+        "qualified_name": f"docs/auth.md::{leaf['qname']}",
+        "rel_path": "docs/auth.md",
+        "signature": leaf["signature"],
+        "docstring": leaf["docstring"],
+        "source": "",
+    })
+    assert parts["comment"].startswith("docs/auth.md > Auth Guide > OAuth2 > Token Refresh\n")
+
+
+def test_srt_and_vtt_subtitle_parsing(tmp_path):
+    """SRT and WebVTT subtitle files strip cue numbers/arrows, extract speakers, and record timestamp spans."""
+    from codesearch import db, indexer
+    from codesearch.parsers import subtitle_parser
+
+    srt_src = (
+        "1\n"
+        "00:00:01,000 --> 00:00:04,500\n"
+        "Alice: Welcome to the harbor.\n\n"
+        "2\n"
+        "00:00:05,000 --> 00:00:08,000\n"
+        "Check the lantern oil before dusk.\n\n"
+        "3\n"
+        "00:02:10,000 --> 00:02:15,000\n"
+        "Storm clouds are rolling in.\n"
+    )
+    vtt_src = (
+        "WEBVTT\n\n"
+        "NOTE intro commentary\n\n"
+        "00:01:02.000 --> 00:01:05.500\n"
+        "<v Bob><i>Stay clear of the pier.</i></v>\n"
+    )
+    srt_res = subtitle_parser.parse(srt_src, "clips/harbor.srt")
+    assert len(srt_res["nodes"]) == 2
+    assert srt_res["nodes"][0]["signature"] == "00:00:01 -> 00:00:08"
+    assert "-->" not in srt_res["nodes"][0]["docstring"]
+    assert "Alice: Welcome to the harbor." in srt_res["nodes"][0]["docstring"]
+    assert srt_res["nodes"][1]["signature"] == "00:02:10 -> 00:02:15"
+
+    vtt_res = subtitle_parser.parse(vtt_src, "clips/pier.vtt")
+    assert len(vtt_res["nodes"]) == 1
+    assert vtt_res["nodes"][0]["signature"] == "00:01:02 -> 00:01:05"
+    assert "Bob: Stay clear of the pier." in vtt_res["nodes"][0]["docstring"]
+    assert "<i>" not in vtt_res["nodes"][0]["docstring"]
+
+    (tmp_path / "harbor.srt").write_text(srt_src, encoding="utf-8")
+    conn = db.connect(":memory:")
+    indexer.index(conn, root=tmp_path)
+    sec_rows = conn.execute("SELECT signature, docstring FROM nodes WHERE kind = 'section'").fetchall()
+    assert len(sec_rows) == 2
+    assert sec_rows[0]["signature"] == "00:00:01 -> 00:00:08"
+    conn.close()

@@ -1,0 +1,81 @@
+{
+  "schema_version": 1,
+  "id": "task-12",
+  "kind": "task",
+  "number": 12,
+  "title": "Extract LINKS_TO edges from backticked paths and Markdown entity metadata",
+  "status": "done",
+  "priority": "medium",
+  "area": "indexing-parsers",
+  "tags": [
+    "markdown",
+    "indexer",
+    "millwood",
+    "graph"
+  ],
+  "created": "2026-11-18",
+  "updated": "2026-11-18",
+  "horizon": "next",
+  "effort": "",
+  "goal": "",
+  "relations": {
+    "blocks": [],
+    "blocked_by": [],
+    "depends_on": [],
+    "related": [],
+    "parent": null,
+    "children": [],
+    "supersedes": [],
+    "superseded_by": [],
+    "invalidates": [],
+    "invalidated_by": []
+  },
+  "sections": {
+    "what": "Extract LINKS_TO edges from backticked repo paths, file:/// repo URIs, and Markdown entity metadata headers (Characters Present, Location, Active Scene File) for story archives like millwood.",
+    "why": "Story archives like millwood use plain-text metadata headers and backticked paths instead of [[wikilinks]], leaving 0 LINKS_TO edges in the graph.",
+    "how": "Extract backticked repo paths and story metadata headers (Characters Present, Location, Active Scene File) in md_parser/doc_structure, and resolve file:/// repo URIs and entity slugs against indexed character/place files in indexer.py.",
+    "verify": "uv run pytest -q",
+    "acceptance": [
+      {
+        "text": "Backticked repo-relative paths and file:/// URIs inside repo_root resolve to LINKS_TO edges",
+        "done": false
+      },
+      {
+        "text": "Markdown metadata headers (Characters Present, Location, Active Scene File) resolve against character/place entity files when present in the repo",
+        "done": false
+      },
+      {
+        "text": "Unit tests verify story-style Markdown metadata and backticked path edge extraction without creating noisy false edges",
+        "done": false
+      }
+    ],
+    "files": [
+      "src/codesearch/parsers/md_parser.py",
+      "src/codesearch/parsers/doc_structure.py",
+      "src/codesearch/indexer.py",
+      "tests/test_codesearch_parsers.py"
+    ],
+    "custom": {}
+  },
+  "links": {
+    "wiki": [],
+    "docs": [],
+    "commits": [],
+    "urls": []
+  },
+  "evidence": [],
+  "invalidation": null,
+  "extra": {},
+  "history": [
+    {
+      "from": "todo",
+      "to": "inprogress",
+      "at": "2026-11-18T18:48:45Z"
+    },
+    {
+      "from": "inprogress",
+      "to": "done",
+      "at": "2026-11-18T18:50:39Z"
+    }
+  ]
+}

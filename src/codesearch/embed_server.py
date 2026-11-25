@@ -35,9 +35,9 @@ _PRESETS: dict[str, dict] = {
         "gguf_names": ("embeddinggemma-300M-Q8_0.gguf", "embeddinggemma-300M-F16.gguf"),
         "parallel": 16,
         "slot_ctx": 2048,
-        "batch": 4096,
-        "ubatch": 2048,
-        "max_chars": 3200,
+        "batch": 8192,
+        "ubatch": 4096,
+        "max_chars": 1800,
     },
     "embeddinggemma-2": {
         "model_id": "embeddinggemma-2",
@@ -316,7 +316,7 @@ class LlamaEmbedServer:
         config.EMBED_MODEL = self.spec.model_id
         config.EMBED_WORKERS = self.workers
         config.EMBED_BATCH = self.req_batch
-        config.EMBED_MAX_CHARS = self.spec.max_chars
+        config.EMBED_MAX_CHARS = min(config.EMBED_MAX_CHARS, self.spec.max_chars)
         return self
 
     def __exit__(self, *_exc) -> None:

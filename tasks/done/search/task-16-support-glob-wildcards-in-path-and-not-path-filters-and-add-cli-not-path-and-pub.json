@@ -1,0 +1,83 @@
+{
+  "schema_version": 1,
+  "id": "task-16",
+  "kind": "task",
+  "number": 16,
+  "title": "Support glob wildcards in path and not_path filters and add CLI --not-path and public API parity",
+  "status": "done",
+  "priority": "medium",
+  "area": "search",
+  "tags": [
+    "path-filter",
+    "cli",
+    "boolean-search",
+    "api"
+  ],
+  "created": "2026-11-24",
+  "updated": "2026-11-25",
+  "horizon": "now",
+  "effort": "",
+  "goal": "",
+  "relations": {
+    "blocks": [],
+    "blocked_by": [],
+    "depends_on": [],
+    "related": [],
+    "parent": null,
+    "children": [],
+    "supersedes": [],
+    "superseded_by": [],
+    "invalidates": [],
+    "invalidated_by": []
+  },
+  "sections": {
+    "what": "Translate glob wildcards (* and **) in path_prefix and not_path to SQL LIKE patterns, add --not-path to codesearch CLI search, and expose not_path, must/should/not, and rerank on serve_public_viwo.py /api/search.",
+    "why": "Agents frequently pass glob filters like path='engine/*.py' or not_path='*.test.ts' which fail literal SQL LIKE matching, and CLI search lacked --not-path.",
+    "how": "Add _path_like_pattern() in search.py normalizing backslashes, leading ./, and */** globs; add --not-path action='append' in cli.py; wire boolean, not_path, and rerank query params in serve_public_viwo.py.",
+    "verify": "C:\\ProgramData\\miniconda3\\python.exe -m pytest F:\\AI\\codesearch\\tests\\test_codesearch_db.py -q",
+    "acceptance": [
+      {
+        "text": "path and not_path filters translate * and ** wildcards cleanly to SQLite LIKE % patterns without breaking prefix matching",
+        "done": true
+      },
+      {
+        "text": "codesearch search CLI supports repeatable --not-path exclusions",
+        "done": true
+      },
+      {
+        "text": "serve_public_viwo.py /api/search supports not_path, must/should/not boolean terms, and rerank parameters",
+        "done": true
+      },
+      {
+        "text": "Unit tests cover wildcard path/not_path filtering in Searcher, CLI --not-path, and public API search params",
+        "done": true
+      }
+    ],
+    "files": [
+      "src/codesearch/search.py",
+      "src/codesearch/cli.py",
+      "serve_public_viwo.py",
+      "tests/test_codesearch_db.py"
+    ],
+    "custom": {}
+  },
+  "links": {
+    "wiki": [],
+    "docs": [],
+    "commits": [],
+    "urls": []
+  },
+  "evidence": [
+    "pytest F:\\AI\\codesearch\\tests: 72 passed"
+  ],
+  "invalidation": null,
+  "extra": {},
+  "history": [
+    {
+      "from": "todo",
+      "to": "done",
+      "at": "2026-11-25T10:26:13Z",
+      "reason": "Implemented and verified"
+    }
+  ]
+}

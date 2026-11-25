@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "id": "task-20",
+  "kind": "task",
+  "number": 20,
+  "title": "Add JS/TS switch and if dispatcher block extraction in ts_parser.mjs and Python match/case blocks",
+  "status": "todo",
+  "priority": "medium",
+  "area": "indexing-parsers",
+  "tags": [
+    "parsers",
+    "typescript",
+    "python",
+    "blocks"
+  ],
+  "created": "2026-11-24",
+  "updated": "2026-11-24",
+  "horizon": "now",
+  "effort": "",
+  "goal": "",
+  "relations": {
+    "blocks": [],
+    "blocked_by": [],
+    "depends_on": [],
+    "related": [],
+    "parent": null,
+    "children": [],
+    "supersedes": [],
+    "superseded_by": [],
+    "invalidates": [],
+    "invalidated_by": []
+  },
+  "sections": {
+    "what": "Add large-function dispatcher block extraction (switch/case, if/else literal chains, and chunk fallback) to ts_parser.mjs and Python 3.10+ match/case support to py_parser.py, with full regression tests.",
+    "why": "Large JS/TS command/action dispatchers currently emit only a single oversized function node with no branch block children, and Python match/case dispatchers were skipped by _extract_dispatch_blocks.",
+    "how": "Add extractDispatchOrChunkBlocks in ts_parser.mjs mirroring py_parser thresholds; add ast.Match branch support in py_parser._extract_dispatch_blocks; add parser & FTS tests.",
+    "verify": "C:\\ProgramData\\miniconda3\\python.exe -m pytest F:\\AI\\codesearch\\tests -q",
+    "acceptance": [
+      {
+        "text": "ts_parser.mjs emits child block nodes (branch_<slug> and part_N fallback) for large JS/TS functions (>= 120 lines or >= 6000 chars) covering switch/case and if/else chains",
+        "done": false
+      },
+      {
+        "text": "py_parser._extract_dispatch_blocks also extracts Python 3.10+ match/case literal branches alongside if/elif chains",
+        "done": false
+      },
+      {
+        "text": "Unit tests verify JS/TS switch/if dispatch blocks, Python match/case dispatch blocks, and camelCase/snake_case body token FTS5 matching",
+        "done": false
+      }
+    ],
+    "files": [
+      "src/codesearch/parsers/ts_parser.mjs",
+      "src/codesearch/parsers/py_parser.py",
+      "tests/test_codesearch_parsers.py",
+      "tests/test_codesearch_db.py"
+    ],
+    "custom": {}
+  },
+  "links": {
+    "wiki": [],
+    "docs": [],
+    "commits": [],
+    "urls": []
+  },
+  "evidence": [],
+  "invalidation": null,
+  "extra": {}
+}

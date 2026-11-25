@@ -1,0 +1,78 @@
+{
+  "schema_version": 1,
+  "id": "bug-4",
+  "kind": "bug",
+  "number": 4,
+  "title": "Eliminate 542s full-table scan in graph.find_symbol()",
+  "status": "done",
+  "priority": "critical",
+  "area": "graph-engine",
+  "tags": [
+    "graph",
+    "sqlite",
+    "performance"
+  ],
+  "created": "2026-11-18",
+  "updated": "2026-11-18",
+  "horizon": "now",
+  "effort": "",
+  "goal": "",
+  "relations": {
+    "blocks": [],
+    "blocked_by": [],
+    "depends_on": [],
+    "related": [],
+    "parent": null,
+    "children": [],
+    "supersedes": [],
+    "superseded_by": [],
+    "invalidates": [],
+    "invalidated_by": []
+  },
+  "sections": {
+    "what": "Replace leading-wildcard LIKE '%::<sym>' in graph.find_symbol() with indexed leaf/qualified_name lookup + Python suffix filter so symbol resolution runs in <5ms instead of 542s on large DBs.",
+    "why": "Leading-wildcard LIKE bypasses idx_nodes_qname and forces a 542s full-table scan on 1.3 GB databases like viwo.",
+    "how": "Compute leaf = sym.rsplit('::', 1)[-1], query n.name = leaf OR n.qualified_name = sym using idx_nodes_name / idx_nodes_qname, then filter .endswith('::' + sym) and sort in Python.",
+    "verify": "uv run pytest -q",
+    "acceptance": [
+      {
+        "text": "find_symbol queries n.name = leaf or n.qualified_name = sym using SQLite indexes without leading-wildcard LIKE",
+        "done": false
+      },
+      {
+        "text": "Suffix matching (Class::method / Class.method) is verified in Python on the indexed candidate slice",
+        "done": false
+      },
+      {
+        "text": "Unit test covers bare name, Class.method, Class::method, and path::Class::name lookups",
+        "done": false
+      }
+    ],
+    "files": [
+      "src/codesearch/graph.py",
+      "tests/test_codesearch_db.py"
+    ],
+    "custom": {}
+  },
+  "links": {
+    "wiki": [],
+    "docs": [],
+    "commits": [],
+    "urls": []
+  },
+  "evidence": [],
+  "invalidation": null,
+  "extra": {},
+  "history": [
+    {
+      "from": "todo",
+      "to": "inprogress",
+      "at": "2026-11-18T18:39:04Z"
+    },
+    {
+      "from": "inprogress",
+      "to": "done",
+      "at": "2026-11-18T18:40:30Z"
+    }
+  ]
+}

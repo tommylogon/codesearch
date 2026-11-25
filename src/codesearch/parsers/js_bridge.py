@@ -24,6 +24,11 @@ def parse_batch(jobs: list[dict]) -> dict[str, dict]:
     proc = subprocess.run(["node", str(SCRIPT)], input=json.dumps(jobs).encode("utf-8"),
                           capture_output=True, cwd=str(SCRIPT.parent))
     if proc.returncode != 0:
+        if len(jobs) > 1:
+            mid = len(jobs) // 2
+            out = parse_batch(jobs[:mid])
+            out.update(parse_batch(jobs[mid:]))
+            return out
         msg = proc.stderr.decode("utf-8", "replace").strip() or f"node exited {proc.returncode}"
         return {j["id"]: {"error": msg} for j in jobs}
     out: dict[str, dict] = {}

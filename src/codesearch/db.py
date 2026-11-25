@@ -121,7 +121,8 @@ def connect(path: Path | str | None = None) -> sqlite3.Connection:
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA busy_timeout = 5000")
     conn.execute("PRAGMA temp_store = MEMORY")
-    conn.execute("PRAGMA cache_size = -65536")
+    conn.execute("PRAGMA cache_size = -524288")
+    conn.execute("PRAGMA mmap_size = 4294967296")
     if not is_mem:
         mode = (conn.execute("PRAGMA journal_mode").fetchone() or [""])[0]
         if str(mode).lower() != "wal":
@@ -168,11 +169,32 @@ def bump_vec_generation(conn: sqlite3.Connection) -> str:
     return nxt
 
 
+def _split_body_words(text: str, max_chars: int = 2000) -> str:
+    """Return deduplicated split_words tokens from code signature/source for FTS5."""
+    if not text:
+        return ""
+    seen: set[str] = set()
+    kept: list[str] = []
+    total = 0
+    for tok in split_words(text).split():
+        if len(tok) < 2 or tok in seen:
+            continue
+        seen.add(tok)
+        kept.append(tok)
+        total += len(tok) + 1
+        if total >= max_chars:
+            break
+    return " ".join(kept)
+
+
 def fts_row(node_id: int, name: str, qname: str, signature: str, docstring: str,
             rel_path: str, source: str) -> tuple:
     """Values for one nodes_fts row. `words` holds the split identifier form of the
-    name, qualified name and path so camelCase and snake_case are searchable."""
-    words = split_words(f"{qname} {name} {rel_path}")
+    name, qualified name, path, and deduplicated signature/source identifiers so
+    camelCase and snake_case inside function bodies are searchable in plain English."""
+    head_words = split_words(f"{qname} {name} {rel_path}")
+    body_words = _split_body_words(f"{signature} {source}")
+    words = f"{head_words} {body_words}".strip() if body_words else head_words
     return (node_id, name, words, signature, docstring, rel_path, source)
 
 
@@ -185,7 +207,10 @@ def insert_fts(conn: sqlite3.Connection, rows: list[tuple]) -> None:
 def delete_file(conn: sqlite3.Connection, file_id: int) -> None:
     """Remove a file and everything derived from it (FTS rows are not cascaded)."""
     ids = [r[0] for r in conn.execute("SELECT id FROM nodes WHERE file_id = ?", (file_id,))]
-    conn.executemany("DELETE FROM nodes_fts WHERE rowid = ?", [(i,) for i in ids])
+    for start in range(0, len(ids), 500):
+        chunk = ids[start:start + 500]
+        placeholders = ",".join("?" * len(chunk))
+        conn.execute(f"DELETE FROM nodes_fts WHERE rowid IN ({placeholders})", chunk)
     conn.execute("DELETE FROM files WHERE id = ?", (file_id,))
 
 

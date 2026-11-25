@@ -4,7 +4,7 @@
   "kind": "task",
   "number": 8,
   "title": "Add automatic FTS5 quorum fallback for 4+ word queries when strict=False",
-  "status": "todo",
+  "status": "done",
   "priority": "medium",
   "area": "search-engine",
   "tags": [
@@ -13,7 +13,7 @@
     "quorum"
   ],
   "created": "2026-11-17",
-  "updated": "2026-11-17",
+  "updated": "2026-11-25",
   "horizon": "next",
   "effort": "",
   "goal": "",
@@ -21,7 +21,10 @@
     "blocks": [],
     "blocked_by": [],
     "depends_on": [],
-    "related": [],
+    "related": [
+      "task-13",
+      "task-14"
+    ],
     "parent": null,
     "children": [],
     "supersedes": [],
@@ -37,15 +40,15 @@
     "acceptance": [
       {
         "text": "When match_all=True, strict=False, no must_terms, and len(tokens) >= 4 yields < limit hits, Searcher.keyword runs a quorum pass requiring >= ceil(0.5 * len(tokens)) distinct query tokens at 0.75x FTS weight.",
-        "done": false
+        "done": true
       },
       {
         "text": "strict=True never triggers quorum relaxation and preserves exact AND semantics.",
-        "done": false
+        "done": true
       },
       {
         "text": "Unit tests cover 5+ word queries hitting quorum fallback when strict=False vs 0 hits when strict=True.",
-        "done": false
+        "done": true
       }
     ],
     "files": [
@@ -60,7 +63,17 @@
     "commits": [],
     "urls": []
   },
-  "evidence": [],
+  "evidence": [
+    "pytest F:\\AI\\codesearch\\tests: 72 passed"
+  ],
   "invalidation": null,
-  "extra": {}
+  "extra": {},
+  "history": [
+    {
+      "from": "todo",
+      "to": "done",
+      "at": "2026-11-25T10:26:13Z",
+      "reason": "Implemented and verified"
+    }
+  ]
 }

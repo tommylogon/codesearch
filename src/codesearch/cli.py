@@ -68,7 +68,8 @@ def cmd_search(args, conn) -> int:
     part = args.part or (config.IMAGE_PART if args.image else None)
     try:
         hits = searcher.search(" ".join(args.query), limit=args.limit, kinds=kinds,
-                               languages=args.lang, path_prefix=args.path, part=part,
+                               languages=args.lang, path_prefix=args.path, not_path=args.not_path,
+                               part=part,
                                match_all=not args.any, strict=args.strict,
                                semantic=not args.no_semantic, keyword=not args.no_keyword,
                                rerank=args.rerank,
@@ -281,7 +282,9 @@ def main(argv: list[str] | None = None) -> int:
                    help="search the image vector index only (needs the image sidecar running)")
     s.add_argument("--kind", action="append", help="file|class|function|method|variable|comment|section|block|record|tag (repeatable)")
     s.add_argument("--lang", action="append", help="python|typescript|javascript|markdown|json|html|text|pdf|image (repeatable)")
-    s.add_argument("--path", help="repo-relative path prefix")
+    s.add_argument("--path", help="repo-relative path prefix or glob (e.g. engine/*.py)")
+    s.add_argument("--not-path", dest="not_path", action="append",
+                   help="repo-relative path prefix or glob to exclude (repeatable)")
     s.add_argument("--must", action="append", help="required term (AND, repeatable)")
     s.add_argument("--should", action="append", help="optional boost term (OR, repeatable)")
     s.add_argument("--not", dest="not_", action="append", help="excluded term (NOT, repeatable)")
@@ -356,6 +359,10 @@ def main(argv: list[str] | None = None) -> int:
     rg_sc.add_argument("--depth", type=int, default=2, help="max directory depth to walk (default: 2)")
     sv = sub.add_parser("serve", help="web UI")
     sv.add_argument("--port", type=int, default=config.WEB_PORT)
+    sv.add_argument("--bg-index", action="store_true",
+                    help="start the web UI immediately and run index/embed/pack on a background thread")
+    sv.add_argument("--no-embed", action="store_true",
+                    help="skip embedding when --bg-index is enabled (still refreshes vector packs)")
     mcp_p = sub.add_parser("mcp", help="MCP server over stdio (requires explicit `index` per tool call)")
     mcp_p.add_argument("--index", action="append", help="register extra index as name=path (repeatable)")
     srv_img = sub.add_parser("image-server", help="start the multimodal image embedding sidecar (port 1235)")
@@ -382,7 +389,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.cmd == "serve":
         from codesearch import app
-        app.run(port=args.port)
+        app.run(port=args.port, bg_index=bool(getattr(args, "bg_index", False)), bg_embed=not getattr(args, "no_embed", False))
         return 0
     if args.cmd == "image-server":
         from codesearch.image_server import main as image_server_main
@@ -471,7 +478,7 @@ def main(argv: list[str] | None = None) -> int:
                             embedder.preflight_images()
                         except RuntimeError as exc:
                             print("image embedding skipped:", exc, file=sys.stderr, flush=True)
-                    print(json.dumps(embedder.build(conn, limit=args.embed_limit, images=args.images)), flush=True)
+                    print(json.dumps(embedder.build(conn, progress=progress, limit=args.embed_limit, images=args.images)), flush=True)
             if not args.db:
                 from codesearch import registry
                 registry.upsert_entry(config.REPO_ROOT)
@@ -483,7 +490,7 @@ def main(argv: list[str] | None = None) -> int:
                     pruned = db.prune_stale_vectors(conn)
                     if pruned:
                         print(json.dumps({"pruned_stale_models": pruned}), flush=True)
-                print(json.dumps(embedder.build(conn, limit=args.limit, path_prefix=args.path, images=args.images)), flush=True)
+                print(json.dumps(embedder.build(conn, progress=lambda m: print(m, flush=True), limit=args.limit, path_prefix=args.path, images=args.images)), flush=True)
             return 0
         if args.cmd == "stats":
             print(json.dumps(db.stats(conn), indent=2))

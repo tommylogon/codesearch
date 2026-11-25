@@ -1,0 +1,78 @@
+{
+  "schema_version": 1,
+  "id": "bug-6",
+  "kind": "bug",
+  "number": 6,
+  "title": "Deduplicate vec-warmup per (db_path, part) with per-DB lock in embedder.py",
+  "status": "done",
+  "priority": "high",
+  "area": "embeddings",
+  "tags": [
+    "embeddings",
+    "vecpack",
+    "concurrency"
+  ],
+  "created": "2026-11-18",
+  "updated": "2026-11-18",
+  "horizon": "now",
+  "effort": "",
+  "goal": "",
+  "relations": {
+    "blocks": [],
+    "blocked_by": [],
+    "depends_on": [],
+    "related": [],
+    "parent": null,
+    "children": [],
+    "supersedes": [],
+    "superseded_by": [],
+    "invalidates": [],
+    "invalidated_by": []
+  },
+  "sections": {
+    "what": "Deduplicate schedule_pack_warmup per (db_path, part) with a per-DB lock so overlapping callers do not spawn duplicate multi-minute JOIN vec_cache scans.",
+    "why": "Deduplicating by (db_path, tuple(parts)) allows two callers with different parts tuples to thrash SQLite concurrently for 15+ minutes on large DBs.",
+    "how": "Track _WARMUP_ACTIVE per (db_path, part) so only missing non-active parts are scheduled, and guard SQL vector loads with a per-db_path threading.Lock.",
+    "verify": "uv run pytest -q",
+    "acceptance": [
+      {
+        "text": "schedule_pack_warmup tracks active warmup per (db_path, part) instead of (db_path, tuple(parts))",
+        "done": false
+      },
+      {
+        "text": "Per-DB lock ensures at most one SQL vector load runs on a given database at a time",
+        "done": false
+      },
+      {
+        "text": "Unit test verifies overlapping warmup requests for different parts tuples do not duplicate SQL loads",
+        "done": false
+      }
+    ],
+    "files": [
+      "src/codesearch/embedder.py",
+      "tests/test_codesearch_db.py"
+    ],
+    "custom": {}
+  },
+  "links": {
+    "wiki": [],
+    "docs": [],
+    "commits": [],
+    "urls": []
+  },
+  "evidence": [],
+  "invalidation": null,
+  "extra": {},
+  "history": [
+    {
+      "from": "todo",
+      "to": "inprogress",
+      "at": "2026-11-18T18:45:57Z"
+    },
+    {
+      "from": "inprogress",
+      "to": "done",
+      "at": "2026-11-18T18:46:30Z"
+    }
+  ]
+}

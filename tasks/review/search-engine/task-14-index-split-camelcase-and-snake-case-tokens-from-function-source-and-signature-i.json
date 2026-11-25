@@ -1,0 +1,77 @@
+{
+  "schema_version": 1,
+  "id": "task-14",
+  "kind": "task",
+  "number": 14,
+  "title": "Index split camelCase and snake_case tokens from function source and signature in nodes_fts.words",
+  "status": "review",
+  "priority": "high",
+  "area": "search-engine",
+  "tags": [
+    "fts5",
+    "tokenizer",
+    "camelcase",
+    "search-engine"
+  ],
+  "created": "2026-11-19",
+  "updated": "2026-11-19",
+  "horizon": "now",
+  "effort": "s",
+  "goal": "",
+  "relations": {
+    "blocks": [],
+    "blocked_by": [],
+    "depends_on": [],
+    "related": [
+      "task-8"
+    ],
+    "parent": null,
+    "children": [],
+    "supersedes": [],
+    "superseded_by": [],
+    "invalidates": [],
+    "invalidated_by": []
+  },
+  "sections": {
+    "what": "Extend fts_row() in src/codesearch/db.py so split_words() is applied to identifiers in signature and source (appended to the words column in nodes_fts) instead of only qname, name, and rel_path.",
+    "why": "SQLite FTS5 unicode61 keeps camelCase identifiers in source glued together as a single token (e.g. turnEvents -> turnevents, maxTokens -> maxtokens). Because fts_row() only runs split_words() on qname, name, and rel_path, plain-English FTS queries ('turn events', 'max tokens') never match camelCase identifiers inside function bodies.",
+    "how": "",
+    "verify": "1. Run pytest tests/test_codesearch_db.py -q.\\n2. Index a function whose body references player.turnEvents and verify keyword search for 'turn events' returns that function node.",
+    "acceptance": [
+      {
+        "text": "fts_row() in src/codesearch/db.py includes deduplicated split_words() tokens from signature and source in the nodes_fts words column (or tokenizes camelCase/snake_case identifiers across body text)",
+        "done": true
+      },
+      {
+        "text": "Plain-English multi-word FTS5 queries (e.g. 'turn events', 'describe schedule horizon', 'capture recent') match camelCase and snake_case identifiers inside function bodies",
+        "done": true
+      },
+      {
+        "text": "pytest tests/test_codesearch_db.py passes with a regression test for body camelCase/snake_case FTS5 matching",
+        "done": true
+      }
+    ],
+    "files": [
+      "src/codesearch/db.py",
+      "src/codesearch/search.py",
+      "tests/test_codesearch_db.py"
+    ],
+    "custom": {}
+  },
+  "links": {
+    "wiki": [],
+    "docs": [],
+    "commits": [],
+    "urls": []
+  },
+  "evidence": [],
+  "invalidation": null,
+  "extra": {},
+  "history": [
+    {
+      "from": "todo",
+      "to": "review",
+      "at": "2026-11-19T20:05:45Z"
+    }
+  ]
+}

@@ -1,0 +1,80 @@
+{
+  "schema_version": 1,
+  "id": "task-11",
+  "kind": "task",
+  "number": 11,
+  "title": "Expose LINKS_TO and CONNECTS_TO relations in code_neighbors",
+  "status": "done",
+  "priority": "high",
+  "area": "mcp-server",
+  "tags": [
+    "mcp-server",
+    "graph",
+    "markdown",
+    "json"
+  ],
+  "created": "2026-11-18",
+  "updated": "2026-11-18",
+  "horizon": "now",
+  "effort": "",
+  "goal": "",
+  "relations": {
+    "blocks": [],
+    "blocked_by": [],
+    "depends_on": [],
+    "related": [],
+    "parent": null,
+    "children": [],
+    "supersedes": [],
+    "superseded_by": [],
+    "invalidates": [],
+    "invalidated_by": []
+  },
+  "sections": {
+    "what": "Return LINKS_TO and CONNECTS_TO neighbors in code_neighbors so Markdown and JSON repositories like millwood show document/entity connections alongside CALLS.",
+    "why": "Markdown and JSON files emit LINKS_TO and CONNECTS_TO edges rather than CALLS, so code_neighbors currently returns empty results on non-code repos.",
+    "how": "Add graph helpers (or use _edge_rows) for LINKS_TO and CONNECTS_TO in both directions and include links_to, linked_from, connects_to, connected_from in code_neighbors when non-empty.",
+    "verify": "uv run pytest -q",
+    "acceptance": [
+      {
+        "text": "code_neighbors returns links_to / linked_from (LINKS_TO) and connects_to / connected_from (CONNECTS_TO) when present",
+        "done": false
+      },
+      {
+        "text": "Existing callers / callees / referenced_by behavior is preserved for code symbols",
+        "done": false
+      },
+      {
+        "text": "Unit test verifies code_neighbors on Markdown LINKS_TO and JSON CONNECTS_TO nodes",
+        "done": false
+      }
+    ],
+    "files": [
+      "src/codesearch/mcp_server.py",
+      "src/codesearch/graph.py",
+      "tests/test_codesearch_db.py"
+    ],
+    "custom": {}
+  },
+  "links": {
+    "wiki": [],
+    "docs": [],
+    "commits": [],
+    "urls": []
+  },
+  "evidence": [],
+  "invalidation": null,
+  "extra": {},
+  "history": [
+    {
+      "from": "todo",
+      "to": "inprogress",
+      "at": "2026-11-18T18:46:32Z"
+    },
+    {
+      "from": "inprogress",
+      "to": "done",
+      "at": "2026-11-18T18:48:43Z"
+    }
+  ]
+}

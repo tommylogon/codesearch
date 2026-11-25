@@ -26,6 +26,7 @@ import re
 from typing import Any
 
 from .. import config
+from . import doc_structure
 
 # Keys whose string value points at another entity in the same document.
 REFERENCE_KEYS = {
@@ -48,17 +49,17 @@ _SENTENCE_TAIL = re.compile(r"[.!?][\"')\]]*$")
 SENTENCE_SPLIT_MIN_CHARS = 120
 
 
-def _find_line(lines: list[str], needle: str, start_idx: int = 0) -> int:
-    """Locate 1-based line number of `needle` at or after `start_idx` (0-based)."""
-    if not needle:
-        return max(1, start_idx + 1)
-    for i in range(max(0, start_idx), len(lines)):
+def _find_line(lines: list[str], needle: str, start_idx: int = 0, max_lookahead: int = 500) -> int:
+    """Locate 1-based line number of `needle` near `start_idx` without O(N^2) full-file scans."""
+    n_lines = len(lines)
+    if n_lines <= 1 or not needle:
+        return max(1, min(max(1, n_lines), start_idx + 1))
+    start = max(0, min(start_idx, n_lines - 1))
+    end = min(n_lines, start + max_lookahead)
+    for i in range(start, end):
         if needle in lines[i]:
             return i + 1
-    for i in range(0, min(len(lines), max(0, start_idx))):
-        if needle in lines[i]:
-            return i + 1
-    return max(1, start_idx + 1)
+    return start + 1
 
 
 def _split_sentences(text: str) -> list[str]:
@@ -433,12 +434,108 @@ def _parse_chat_transcript(data: dict[str, Any], lines: list[str]) -> dict:
 
 
 
+_CLEAN_QNAME = re.compile(r"[^a-zA-Z0-9_.-]+")
+
+
+def _sanitize_qname(name: str) -> str:
+    cleaned = _CLEAN_QNAME.sub("_", (name or "").strip()).strip("_")
+    return cleaned or "item"
+
+
+def _is_lorebook(data: Any) -> bool:
+    """Check if a JSON document is a SillyTavern / TavernAI World Info / Lorebook."""
+    if not isinstance(data, dict):
+        return False
+    entries = data.get("entries")
+    if isinstance(entries, dict) and entries:
+        first = next(iter(entries.values()))
+        return isinstance(first, dict) and "content" in first
+    if isinstance(entries, list) and entries:
+        return any(isinstance(e, dict) and "content" in e for e in entries[:5])
+    return False
+
+
+def _parse_lorebook(data: dict, lines: list[str], rel_path: str) -> dict:
+    """Extract SillyTavern Lorebook entries into discrete searchable knowledge sections."""
+    raw_entries = data.get("entries")
+    if isinstance(raw_entries, dict):
+        entries = list(raw_entries.values())
+    elif isinstance(raw_entries, list):
+        entries = raw_entries
+    else:
+        entries = []
+
+    nodes: list[dict] = []
+    refs: list[dict] = []
+    stem = rel_path.rsplit("/", 1)[-1].rsplit(".", 1)[0] if rel_path else "lorebook"
+
+    for idx, e in enumerate(entries):
+        if not isinstance(e, dict) or not e.get("content"):
+            continue
+        content = str(e["content"]).strip()
+        comment = str(e.get("comment") or "").strip()
+        keys_val = e.get("key") or e.get("keys") or []
+        keys_list: list[str] = []
+        if isinstance(keys_val, str):
+            k_clean = keys_val.strip()
+            if k_clean.startswith("[") and k_clean.endswith("]"):
+                try:
+                    import ast
+                    evaled = ast.literal_eval(k_clean)
+                    if isinstance(evaled, list):
+                        keys_list = [str(x).strip() for x in evaled if str(x).strip()]
+                except Exception:
+                    keys_list = [k.strip() for k in k_clean.strip("[]'\"").split(",") if k.strip()]
+            else:
+                keys_list = [k.strip() for k in k_clean.split(",") if k.strip()]
+        elif isinstance(keys_val, list):
+            keys_list = [str(k).strip() for k in keys_val if str(k).strip()]
+
+        title = comment or (keys_list[0] if keys_list else f"entry_{idx+1}")
+        qname = f"lore_{idx+1:03d}_{_sanitize_qname(title)}"
+        sig = f"keys: {', '.join(keys_list[:8])}" if keys_list else "lore entry"
+
+        nodes.append({
+            "qname": qname,
+            "kind": "section",
+            "name": f"[Lore] {title}",
+            "parent": None,
+            "signature": sig,
+            "docstring": content,
+            "source": "",
+            "line_start": idx + 1,
+            "line_end": idx + 1,
+        })
+        for k in keys_list:
+            nodes.append({
+                "qname": f"{qname}::tag_{_sanitize_qname(k)}",
+                "kind": "tag",
+                "name": k,
+                "parent": qname,
+                "signature": "activation_key",
+                "docstring": k,
+                "source": "",
+                "line_start": idx + 1,
+                "line_end": idx + 1,
+            })
+        doc_structure.extract_prose_refs(content, qname, refs)
+
+    return {
+        "file_doc": f"SillyTavern Lorebook: {stem} ({len(entries)} entries)",
+        "nodes": nodes,
+        "refs": refs,
+        "problems": [],
+    }
+
+
 def _parse_jsonl(lines: list[str], rel_path: str = "") -> dict:
-    """Extract searchable turns from a JSON Lines (.jsonl) transcript."""
+    """Extract searchable turns from a JSON Lines transcript or SillyTavern chat."""
     nodes: list[dict] = []
     refs: list[dict] = []
     problems: list[str] = []
     turn_idx = 0
+    chat_user = ""
+    chat_char = ""
 
     for idx, line in enumerate(lines):
         line_str = line.strip()
@@ -451,19 +548,36 @@ def _parse_jsonl(lines: list[str], rel_path: str = "") -> dict:
         if not isinstance(record, dict):
             continue
 
+        # Header line of SillyTavern chat
+        if idx == 0 and "user_name" in record and "character_name" in record:
+            chat_user = str(record.get("user_name") or "").strip()
+            chat_char = str(record.get("character_name") or "").strip()
+            continue
+
         step_type = record.get("type") or ""
         content = record.get("content")
 
         text = ""
         role = ""
-        if step_type == "USER_INPUT":
+        sender = ""
+
+        # SillyTavern message format: {"name": "...", "is_user": false, "mes": "...", ...}
+        if "mes" in record:
+            text = str(record.get("mes") or "").strip()
+            is_u = bool(record.get("is_user"))
+            sender = str(record.get("name") or (chat_user if is_u else chat_char) or ("user" if is_u else "character")).strip()
+            role = "user" if is_u else "character"
+        elif step_type == "USER_INPUT":
             role = "user"
+            sender = "user"
             text = str(content or "").strip()
         elif step_type == "PLANNER_RESPONSE":
             role = "agent"
+            sender = "agent"
             text = str(content or "").strip()
         elif step_type in ("SYSTEM_MESSAGE", "GENERIC"):
             role = "system"
+            sender = "system"
             text = str(content or "").strip()
 
         if not text:
@@ -471,19 +585,27 @@ def _parse_jsonl(lines: list[str], rel_path: str = "") -> dict:
 
         turn_idx += 1
         line_num = idx + 1
-        qname = f"turn_{turn_idx:04d}_{role}"
+        qname = f"turn_{turn_idx:04d}_{_sanitize_qname(sender or role)}"
 
         nodes.append({
             "qname": qname,
             "kind": "section",
-            "name": f"[{role} #{turn_idx}]",
+            "name": f"[{sender or role} #{turn_idx}]",
             "parent": None,
-            "signature": f"{role} step {record.get('step_index', turn_idx)}",
+            "signature": f"{sender or role} step {record.get('step_index', turn_idx)}",
             "docstring": text,
             "source": "",
             "line_start": line_num,
             "line_end": line_num,
         })
+
+        if chat_char and role == "character":
+            refs.append({
+                "source": qname,
+                "target": chat_char,
+                "kind": "REFERENCES",
+                "line": line_num,
+            })
 
         for tc in (record.get("tool_calls") or []):
             if isinstance(tc, dict) and tc.get("name"):
@@ -492,15 +614,76 @@ def _parse_jsonl(lines: list[str], rel_path: str = "") -> dict:
                     "source": qname,
                     "target": tool_name,
                     "kind": "CALLS",
-                    "line": line_num
+                    "line": line_num,
                 })
 
+    doc_label = f"SillyTavern Chat ({chat_user} & {chat_char}, {turn_idx} turns)" if chat_char else f"JSONL transcript ({turn_idx} steps)"
     return {
-        "file_doc": f"JSONL transcript ({turn_idx} steps)",
+        "file_doc": doc_label,
         "nodes": nodes,
         "refs": refs,
-        "problems": problems
+        "problems": problems,
     }
+
+
+TASKWEAVE_RELATION_KEYS = (
+    "blocks", "blocked_by", "depends_on", "related", "parent", "children",
+    "supersedes", "superseded_by", "invalidates", "invalidated_by",
+)
+
+
+def _is_taskweave_task(data: Any) -> bool:
+    if not isinstance(data, dict):
+        return False
+    return (
+        isinstance(data.get("id"), str)
+        and isinstance(data.get("status"), str)
+        and isinstance(data.get("title"), str)
+        and (isinstance(data.get("relations"), dict) or isinstance(data.get("sections"), dict))
+    )
+
+
+def _extract_taskweave_refs_and_metadata(
+    data: dict[str, Any],
+    nodes: list[dict],
+    refs: list[dict],
+    lines: list[str],
+) -> None:
+    """Attach status metadata to root record and emit cross-file CONNECTS_TO refs for taskweave relations."""
+    if not nodes:
+        return
+    root_node = nodes[0]
+    task_id = str(data.get("id") or "").strip()
+    status = str(data.get("status") or "").strip().lower()
+    priority = str(data.get("priority") or "").strip().lower()
+    if task_id:
+        root_node["name"] = task_id
+    sig_bits = [f"task [{status}]"]
+    if priority:
+        sig_bits.append(priority)
+    root_node["signature"] = " ".join(sig_bits)
+
+    relations = data.get("relations")
+    if not isinstance(relations, dict):
+        return
+    src_qname = root_node["qname"]
+    for rel_key in TASKWEAVE_RELATION_KEYS:
+        val = relations.get(rel_key)
+        targets: list[str] = []
+        if isinstance(val, str) and val.strip():
+            targets.append(val.strip())
+        elif isinstance(val, list):
+            for item in val:
+                if isinstance(item, str) and item.strip():
+                    targets.append(item.strip())
+        for target_id in targets:
+            refs.append({
+                "source": src_qname,
+                "target": target_id,
+                "kind": "CONNECTS_TO",
+                "qualifier": f"task:{rel_key}",
+                "line": _find_line(lines, f'"{target_id}"', 0),
+            })
 
 
 def parse(src: str, rel_path: str = "") -> dict:
@@ -524,8 +707,13 @@ def parse(src: str, rel_path: str = "") -> dict:
     if isinstance(data, dict) and "chunkedPrompt" in data and isinstance(data["chunkedPrompt"], dict):
         return _parse_chat_transcript(data, lines)
 
+    if _is_lorebook(data):
+        return _parse_lorebook(data, lines, rel_path)
+
     stem = rel_path.rsplit("/", 1)[-1].rsplit(".", 1)[0] if rel_path else "root"
     walker = _Walker(lines, rel_path)
     walker.walk(data, stem, stem, "", None, 0)
+    if _is_taskweave_task(data):
+        _extract_taskweave_refs_and_metadata(data, walker.nodes, walker.refs, lines)
     return {"file_doc": _file_doc(data), "nodes": walker.nodes, "refs": walker.refs,
             "problems": walker.problems}

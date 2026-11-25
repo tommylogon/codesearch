@@ -170,6 +170,120 @@ def _comments(src: str) -> list[dict]:
     return out
 
 
+LARGE_FUNC_MIN_CHARS = 6000
+LARGE_FUNC_MIN_LINES = 120
+LARGE_FUNC_CHUNK_CHARS = 4500
+
+
+def _extract_test_literals(test_node: ast.AST) -> list[str]:
+    """Extract short string literals from an if/elif dispatch condition (e.g. cmd == 'guess time')."""
+    found: list[str] = []
+    for sub in ast.walk(test_node):
+        if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+            val = sub.value.strip()
+            if 1 <= len(val) <= 40 and val not in found:
+                found.append(val)
+                if len(found) >= 4:
+                    break
+    return found
+
+
+def _extract_dispatch_blocks(
+    func_node: ast.AST,
+    qname: str,
+    name: str,
+    sig: str,
+    all_lines: list[str],
+) -> list[dict]:
+    """Emit named block child nodes for top-level if/elif command dispatch chains in large functions."""
+    branches: list[tuple[list[str], int, int]] = []
+
+    def _collect_if_chain(stmt: ast.If) -> None:
+        cur: ast.If | None = stmt
+        while isinstance(cur, ast.If):
+            lits = _extract_test_literals(cur.test)
+            ls = cur.lineno
+            body_end = max((getattr(s, "end_lineno", ls) or ls) for s in cur.body) if cur.body else ls
+            if lits and (body_end - ls) >= 2:
+                branches.append((lits, ls, body_end))
+            if len(cur.orelse) == 1 and isinstance(cur.orelse[0], ast.If):
+                cur = cur.orelse[0]
+            else:
+                break
+
+    for stmt in getattr(func_node, "body", []):
+        if isinstance(stmt, ast.If):
+            _collect_if_chain(stmt)
+        elif isinstance(stmt, (ast.Try, ast.With)):
+            for inner in getattr(stmt, "body", []):
+                if isinstance(inner, ast.If):
+                    _collect_if_chain(inner)
+
+    if len(branches) < 3:
+        return []
+
+    out: list[dict] = []
+    used_qnames: set[str] = set()
+    for idx, (lits, ls, le) in enumerate(branches, 1):
+        label = ", ".join(lits[:3])
+        slug = "".join(ch if ch.isalnum() else "_" for ch in lits[0].lower()).strip("_") or f"branch_{idx}"
+        bqname = f"{qname}::branch_{slug}"
+        if bqname in used_qnames:
+            bqname = f"{bqname}_{idx}"
+        used_qnames.add(bqname)
+        body = "\n".join(all_lines[ls - 1: le])
+        out.append({
+            "qname": bqname,
+            "kind": "block",
+            "name": f"{name} [{label}]",
+            "parent": qname,
+            "signature": f"{sig}  # [{label}] (L{ls}-{le})",
+            "docstring": "",
+            "source": body,
+            "line_start": ls,
+            "line_end": le,
+        })
+    return out
+
+
+def _split_large_function(qname: str, name: str, sig: str, src_lines: list[str],
+                          start_line: int) -> list[dict]:
+    """Split an oversized function body into linked child block nodes at line boundaries."""
+    chunks: list[tuple[int, int, str]] = []
+    buf: list[str] = []
+    buf_chars = 0
+    chunk_start = start_line
+    for offset, line in enumerate(src_lines):
+        ln_no = start_line + offset
+        if buf and buf_chars + len(line) + 1 > LARGE_FUNC_CHUNK_CHARS:
+            chunks.append((chunk_start, ln_no - 1, "\n".join(buf)))
+            buf = [line]
+            buf_chars = len(line)
+            chunk_start = ln_no
+        else:
+            buf.append(line)
+            buf_chars += len(line) + 1
+    if buf:
+        chunks.append((chunk_start, start_line + len(src_lines) - 1, "\n".join(buf)))
+    if len(chunks) < 2:
+        return []
+    out: list[dict] = []
+    total = len(chunks)
+    for idx, (ls, le, body) in enumerate(chunks, 1):
+        out.append({
+            "qname": f"{qname}::part_{idx}",
+            "kind": "block",
+            "name": f"{name} [part {idx}/{total}]",
+            "parent": qname,
+            "signature": f"{sig}  # part {idx}/{total} (L{ls}-{le})",
+            "docstring": "",
+            "source": body,
+            "line_start": ls,
+            "line_end": le,
+        })
+    return out
+
+
 def parse(src: str, rel_path: str = "") -> dict:
     result = {"file_doc": "", "nodes": [], "refs": []}
     try:
@@ -199,9 +313,24 @@ def parse(src: str, rel_path: str = "") -> dict:
         sig = _signature(node)
         if decos:
             sig = " ".join("@" + d for d in decos) + " " + sig
+        src_text = snippet(node)
         nodes.append({"qname": qname, "kind": kind, "name": node.name, "parent": parent_q or None,
-                      "signature": sig, "docstring": _doc(node), "source": snippet(node),
+                      "signature": sig, "docstring": _doc(node), "source": src_text,
                       "line_start": node.lineno, "line_end": node.end_lineno or node.lineno})
+        func_lines = (node.end_lineno or node.lineno) - node.lineno + 1
+        if len(src_text) >= LARGE_FUNC_MIN_CHARS or func_lines >= LARGE_FUNC_MIN_LINES:
+            dispatch_nodes = _extract_dispatch_blocks(node, qname, node.name, sig, lines)
+            if dispatch_nodes:
+                nodes.extend(dispatch_nodes)
+            elif len(src_text) >= LARGE_FUNC_MIN_CHARS:
+                start_ln = node.lineno
+                if getattr(node, "decorator_list", None):
+                    start_ln = min(start_ln, node.decorator_list[0].lineno)
+                part_nodes = _split_large_function(qname, node.name, sig, src_text.splitlines(), start_ln)
+                nodes.extend(part_nodes)
+                for prev_part, next_part in zip(part_nodes, part_nodes[1:]):
+                    refs.append({"source": prev_part["qname"], "kind": "CONNECTS_TO",
+                                 "target": next_part["qname"], "qualifier": "chunk", "meta": "next_part"})
         scan = _BodyScan(self_name)
         scan.visit(node.args)
         for stmt in node.body:

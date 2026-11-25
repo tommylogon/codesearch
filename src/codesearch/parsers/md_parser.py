@@ -110,7 +110,35 @@ def parse(src: str, rel_path: str = "") -> dict:
         in_fence["source"] = "\n".join(in_fence.pop("buf"))
         in_fence.pop("marker", None)
     flush(len(lines))
+    # Coalesce direct child section summaries into thin/empty parent sections (< 60 words)
+    # so parent heading embeddings retain framing of their subsections.
+    children_by_parent: dict[str, list[dict]] = {}
     for n in nodes:
         n.pop("buf", None)
         n.pop("marker", None)
+        if n["kind"] == "section" and n["parent"]:
+            children_by_parent.setdefault(n["parent"], []).append(n)
+    for n in nodes:
+        if n["kind"] != "section":
+            continue
+        direct_children = children_by_parent.get(n["qname"])
+        if not direct_children:
+            continue
+        own_doc = (n.get("docstring") or "").strip()
+        if len(own_doc.split()) >= 60:
+            continue
+        summary_lines: list[str] = []
+        budget = 1400 - len(own_doc)
+        for child in direct_children:
+            c_title = (child.get("name") or "").strip()
+            c_doc = " ".join((child.get("docstring") or "").split())
+            snippet = c_doc[:180].rstrip() if c_doc else ""
+            bullet = f"- {c_title}: {snippet}" if snippet else f"- {c_title}"
+            if budget - len(bullet) - 1 < 0 and summary_lines:
+                break
+            summary_lines.append(bullet)
+            budget -= len(bullet) + 1
+        if summary_lines:
+            joined = "Subsections:\n" + "\n".join(summary_lines)
+            n["docstring"] = f"{own_doc}\n\n{joined}".strip() if own_doc else joined
     return result

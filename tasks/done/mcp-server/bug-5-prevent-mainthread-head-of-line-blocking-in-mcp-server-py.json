@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "id": "bug-5",
+  "kind": "bug",
+  "number": 5,
+  "title": "Prevent MainThread head-of-line blocking in mcp_server.py",
+  "status": "done",
+  "priority": "high",
+  "area": "mcp-server",
+  "tags": [
+    "mcp-server",
+    "concurrency",
+    "performance"
+  ],
+  "created": "2026-11-18",
+  "updated": "2026-11-18",
+  "horizon": "now",
+  "effort": "",
+  "goal": "",
+  "relations": {
+    "blocks": [],
+    "blocked_by": [],
+    "depends_on": [],
+    "related": [],
+    "parent": null,
+    "children": [],
+    "supersedes": [],
+    "superseded_by": [],
+    "invalidates": [],
+    "invalidated_by": []
+  },
+  "sections": {
+    "what": "Offload synchronous index/DB tool handlers in mcp_server.py to bounded worker threads so one slow query does not freeze render_code_graph, search_code, or codesearch_logs.",
+    "why": "Running sync tool handlers directly on MainThread stalls all other MCP tools (including diagnostics and fast graph renders) behind any slow query.",
+    "how": "Convert heavy MCP tool handlers (or _call_index) to async and offload blocking SQLite/search work via anyio.to_thread.run_sync with bounded concurrency.",
+    "verify": "uv run pytest -q",
+    "acceptance": [
+      {
+        "text": "Slow index/DB tool calls run off the main event loop via anyio.to_thread.run_sync (or bounded worker threads)",
+        "done": false
+      },
+      {
+        "text": "codesearch_logs and list_indexes remain responsive while another index query is running",
+        "done": false
+      }
+    ],
+    "files": [
+      "src/codesearch/mcp_server.py"
+    ],
+    "custom": {}
+  },
+  "links": {
+    "wiki": [],
+    "docs": [],
+    "commits": [],
+    "urls": []
+  },
+  "evidence": [],
+  "invalidation": null,
+  "extra": {},
+  "history": [
+    {
+      "from": "todo",
+      "to": "inprogress",
+      "at": "2026-11-18T18:40:45Z"
+    },
+    {
+      "from": "inprogress",
+      "to": "done",
+      "at": "2026-11-18T18:45:55Z"
+    }
+  ]
+}

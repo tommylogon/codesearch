@@ -1,0 +1,82 @@
+{
+  "schema_version": 1,
+  "id": "task-17",
+  "kind": "task",
+  "number": 17,
+  "title": "Add case-insensitive and suffix path resolution to file_outline and get_code plus offset pagination in search_code",
+  "status": "done",
+  "priority": "high",
+  "area": "mcp-server",
+  "tags": [
+    "mcp-server",
+    "pagination",
+    "ux",
+    "outline"
+  ],
+  "created": "2026-11-24",
+  "updated": "2026-11-25",
+  "horizon": "now",
+  "effort": "",
+  "goal": "",
+  "relations": {
+    "blocks": [],
+    "blocked_by": [],
+    "depends_on": [],
+    "related": [],
+    "parent": null,
+    "children": [],
+    "supersedes": [],
+    "superseded_by": [],
+    "invalidates": [],
+    "invalidated_by": []
+  },
+  "sections": {
+    "what": "Support normalized, case-insensitive, and unique-basename/suffix path resolution in graph.outline() and MCP get_code(), and add offset pagination + total_matched to MCP search_code().",
+    "why": "Agents calling file_outline or get_code with './foo.py', Windows case differences, or unique basenames currently get 'not indexed'/'file not found', and search_code hides total match counts and page-2 results.",
+    "how": "Add graph.resolve_indexed_path() for exact -> case-insensitive -> unique suffix resolution; use it in graph.outline and mcp_server.get_code; wire offset and searcher.last_total_matched in mcp_server.search_code.",
+    "verify": "C:\\ProgramData\\miniconda3\\python.exe -m pytest F:\\AI\\codesearch\\tests\\test_codesearch_db.py -q",
+    "acceptance": [
+      {
+        "text": "graph.outline and MCP get_code resolve leading ./, case-insensitive paths, and unique basename/suffix matches while rejecting path traversal outside repo root",
+        "done": true
+      },
+      {
+        "text": "Ambiguous suffix matches in file_outline and get_code return helpful candidate file paths in the error payload",
+        "done": true
+      },
+      {
+        "text": "MCP search_code accepts offset parameter and returns total_matched count alongside results",
+        "done": true
+      },
+      {
+        "text": "Unit tests verify case-insensitive/suffix outline & get_code resolution, ambiguity hints, and search_code offset pagination",
+        "done": true
+      }
+    ],
+    "files": [
+      "src/codesearch/graph.py",
+      "src/codesearch/mcp_server.py",
+      "tests/test_codesearch_db.py"
+    ],
+    "custom": {}
+  },
+  "links": {
+    "wiki": [],
+    "docs": [],
+    "commits": [],
+    "urls": []
+  },
+  "evidence": [
+    "pytest F:\\AI\\codesearch\\tests: 72 passed"
+  ],
+  "invalidation": null,
+  "extra": {},
+  "history": [
+    {
+      "from": "todo",
+      "to": "done",
+      "at": "2026-11-25T10:26:14Z",
+      "reason": "Implemented and verified"
+    }
+  ]
+}

@@ -33,16 +33,41 @@ def find_symbol(conn: sqlite3.Connection, symbol: str, kinds: tuple[str, ...] | 
     """Resolve a user-typed symbol to nodes. Accepts a bare name (`syncGraphData`), a
     qualified suffix (`GraphNetwork::syncGraphData`, `GraphNetwork.syncGraphData`) or a
     full `path::Class::name`. Exact name hits rank before suffix hits."""
-    sym = symbol.strip().replace(".", "::")
+    raw = symbol.strip()
+    if not raw:
+        return []
+    if "::" in raw:
+        head, tail = raw.split("::", 1)
+        sym = f"{head}::{tail.replace('.', '::')}"
+    elif "/" in raw:
+        sym = raw
+    else:
+        sym = raw.replace(".", "::")
+    leaf = sym.rsplit("::", 1)[-1]
     kinds = kinds or SYMBOL_KINDS
     ph = ",".join("?" * len(kinds))
+    # Query indexed leaf name / exact qualified_name instead of leading-wildcard LIKE '%::sym'
     rows = conn.execute(
-        f"SELECT {NODE_COLS} {NODE_FROM} WHERE n.kind IN ({ph}) AND "
-        "(n.name = ? OR n.qualified_name = ? OR n.qualified_name LIKE ?) "
-        "ORDER BY (n.qualified_name = ?) DESC, (n.name = ?) DESC, "
-        "(n.kind IN ('function', 'method', 'class', 'variable')) DESC, n.kind, f.rel_path LIMIT ?",
-        (*kinds, sym, sym, f"%::{sym}", sym, sym, limit)).fetchall()
-    return [_brief(r) for r in rows]
+        f"SELECT {NODE_COLS} {NODE_FROM} WHERE n.kind IN ({ph}) AND n.name IN (?, ?) "
+        "UNION "
+        f"SELECT {NODE_COLS} {NODE_FROM} WHERE n.kind IN ({ph}) AND n.qualified_name IN (?, ?)",
+        (*kinds, leaf, raw, *kinds, sym, raw),
+    ).fetchall()
+    suffix = f"::{sym}"
+    matched = [
+        r for r in rows
+        if r["qualified_name"] in (sym, raw)
+        or r["name"] in (sym, raw)
+        or r["qualified_name"].endswith(suffix)
+    ]
+    matched.sort(key=lambda r: (
+        r["qualified_name"] not in (sym, raw),
+        r["name"] not in (sym, raw),
+        r["kind"] not in ("function", "method", "class", "variable"),
+        r["kind"],
+        r["rel_path"],
+    ))
+    return [_brief(r) for r in matched[:limit]]
 
 
 def _edge_rows(conn, node_id: int, kind: str, direction: str):
@@ -57,12 +82,32 @@ def _edge_rows(conn, node_id: int, kind: str, direction: str):
         "ORDER BY f.rel_path, n.line_start", (node_id, kind)).fetchall()
 
 
+def _edge_briefs(conn, node_id: int, kind: str, direction: str) -> list[dict]:
+    return [_brief(r) for r in _edge_rows(conn, node_id, kind, direction)]
+
+
 def callers(conn, node_id: int) -> list[dict]:
-    return [_brief(r) for r in _edge_rows(conn, node_id, "CALLS", "in")]
+    return _edge_briefs(conn, node_id, "CALLS", "in")
 
 
 def callees(conn, node_id: int) -> list[dict]:
-    return [_brief(r) for r in _edge_rows(conn, node_id, "CALLS", "out")]
+    return _edge_briefs(conn, node_id, "CALLS", "out")
+
+
+def links_to(conn, node_id: int) -> list[dict]:
+    return _edge_briefs(conn, node_id, "LINKS_TO", "out")
+
+
+def linked_from(conn, node_id: int) -> list[dict]:
+    return _edge_briefs(conn, node_id, "LINKS_TO", "in")
+
+
+def connects_to(conn, node_id: int) -> list[dict]:
+    return _edge_briefs(conn, node_id, "CONNECTS_TO", "out")
+
+
+def connected_from(conn, node_id: int) -> list[dict]:
+    return _edge_briefs(conn, node_id, "CONNECTS_TO", "in")
 
 
 def references(conn, node_id: int) -> list[dict]:
@@ -81,33 +126,77 @@ def references(conn, node_id: int) -> list[dict]:
 
 def summary(conn, node_id: int, limit: int = 6) -> dict:
     """Compact relationship summary used by search results and MCP: names plus counts,
-    never silently dropping the fact that more exist."""
+    never silently dropping the fact that more exist (batched into <= 4 SQL queries)."""
     out: dict = {}
-    for key, kind, direction in (("calls", "CALLS", "out"), ("called_by", "CALLS", "in"),
-                                 ("inherits", "INHERITS", "out"), ("inherited_by", "INHERITS", "in"),
-                                 ("imports", "IMPORTS", "out"), ("imported_by", "IMPORTS", "in"),
-                                 ("links_to", "LINKS_TO", "out"), ("linked_from", "LINKS_TO", "in")):
-        rows = _edge_rows(conn, node_id, kind, direction)
+
+    out_rows = conn.execute(
+        "SELECT e.kind AS ekind, e.meta, n.kind, n.qualified_name, f.rel_path, n.line_start "
+        "FROM edges e JOIN nodes n ON n.id = e.target_id JOIN files f ON f.id = n.file_id "
+        "WHERE e.source_id = ? ORDER BY e.kind, f.rel_path, n.line_start",
+        (node_id,),
+    ).fetchall()
+    in_rows = conn.execute(
+        "SELECT e.kind AS ekind, e.meta, n.kind, n.qualified_name, f.rel_path, n.line_start "
+        "FROM edges e JOIN nodes n ON n.id = e.source_id JOIN files f ON f.id = n.file_id "
+        "WHERE e.target_id = ? ORDER BY e.kind, f.rel_path, n.line_start",
+        (node_id,),
+    ).fetchall()
+
+    out_by_kind: dict[str, list] = {}
+    for row in out_rows:
+        out_by_kind.setdefault(row["ekind"], []).append(row)
+    in_by_kind: dict[str, list] = {}
+    for row in in_rows:
+        in_by_kind.setdefault(row["ekind"], []).append(row)
+
+    for key, kind, bucket in (
+        ("calls", "CALLS", out_by_kind), ("called_by", "CALLS", in_by_kind),
+        ("inherits", "INHERITS", out_by_kind), ("inherited_by", "INHERITS", in_by_kind),
+        ("imports", "IMPORTS", out_by_kind), ("imported_by", "IMPORTS", in_by_kind),
+        ("links_to", "LINKS_TO", out_by_kind), ("linked_from", "LINKS_TO", in_by_kind),
+        ("connects_to", "CONNECTS_TO", out_by_kind), ("connected_from", "CONNECTS_TO", in_by_kind),
+    ):
+        rows = bucket.get(kind)
         if rows:
-            out[key] = {"count": len(rows),
-                        "items": [f"{r['qualified_name'].split('::', 1)[-1] or r['rel_path']} ({r['rel_path']}:{r['line_start']})"
-                                  for r in rows[:limit]]}
-    refs = _edge_rows(conn, node_id, "REFERENCES", "in")
+            out[key] = {
+                "count": len(rows),
+                "items": [
+                    f"{r['qualified_name'].split('::', 1)[-1] or r['rel_path']} ({r['rel_path']}:{r['line_start']})"
+                    for r in rows[:limit]
+                ],
+            }
+
+    refs = in_by_kind.get("REFERENCES")
     if refs:
-        out["referenced_by"] = {"count": len(refs),
-                                "items": [f"{r['qualified_name'].split('::', 1)[-1]} [{ {'r': 'READS', 'w': 'WRITES'}.get(r['meta'], r['meta']) }] ({r['rel_path']}:{r['line_start']})"
-                                          for r in refs[:limit]]}
-    refd = _edge_rows(conn, node_id, "REFERENCES", "out")
+        out["referenced_by"] = {
+            "count": len(refs),
+            "items": [
+                f"{r['qualified_name'].split('::', 1)[-1]} [{ {'r': 'READS', 'w': 'WRITES'}.get(r['meta'], r['meta']) }] ({r['rel_path']}:{r['line_start']})"
+                for r in refs[:limit]
+            ],
+        }
+    refd = out_by_kind.get("REFERENCES")
     if refd:
-        out["references"] = {"count": len(refd),
-                             "items": [f"{r['qualified_name'].split('::', 1)[-1]} [{ {'r': 'READS', 'w': 'WRITES'}.get(r['meta'], r['meta']) }]" for r in refd[:limit]]}
-    ann = _edge_rows(conn, node_id, "ANNOTATES", "out")
+        out["references"] = {
+            "count": len(refd),
+            "items": [
+                f"{r['qualified_name'].split('::', 1)[-1]} [{ {'r': 'READS', 'w': 'WRITES'}.get(r['meta'], r['meta']) }]"
+                for r in refd[:limit]
+            ],
+        }
+    ann = out_by_kind.get("ANNOTATES")
     if ann:
-        out["annotates"] = {"count": len(ann), "items": [f"{r['kind']} {r['qualified_name'].split('::', 1)[-1] or r['rel_path']}" for r in ann[:limit]]}
-    annby = _edge_rows(conn, node_id, "ANNOTATES", "in")
+        out["annotates"] = {
+            "count": len(ann),
+            "items": [f"{r['kind']} {r['qualified_name'].split('::', 1)[-1] or r['rel_path']}" for r in ann[:limit]],
+        }
+    annby = in_by_kind.get("ANNOTATES")
     if annby:
-        out["annotated_by"] = {"count": len(annby),
-                               "items": [f"{r['rel_path']}:{r['line_start']}" for r in annby[:limit]]}
+        out["annotated_by"] = {
+            "count": len(annby),
+            "items": [f"{r['rel_path']}:{r['line_start']}" for r in annby[:limit]],
+        }
+
     parent_row = conn.execute(
         "SELECT p.kind, p.qualified_name, f.rel_path, p.line_start "
         "FROM nodes c JOIN nodes p ON p.id = c.parent_id JOIN files f ON f.id = p.file_id "
@@ -207,8 +296,47 @@ def merged_neighborhood(conn, root_id: int, depth: int = 1, expand_ids: list[int
             "truncated": truncated, "root": root_id, "expanded": expanded}
 
 
+def resolve_indexed_path(conn, raw_path: str) -> tuple[str | None, list[str]]:
+    """Resolve a repo-relative path via exact match, case-insensitive match, or unique suffix/basename.
+
+    Returns (resolved_rel_path, ambiguous_candidates).
+    """
+    cleaned = (raw_path or "").replace("\\", "/").strip()
+    while cleaned.startswith("./"):
+        cleaned = cleaned[2:]
+    cleaned = cleaned.lstrip("/")
+    if not cleaned or ".." in cleaned.split("/"):
+        return None, []
+
+    row = conn.execute("SELECT rel_path FROM files WHERE rel_path = ?", (cleaned,)).fetchone()
+    if row is not None:
+        return str(row["rel_path"]), []
+
+    ci_rows = conn.execute(
+        "SELECT rel_path FROM files WHERE LOWER(rel_path) = LOWER(?) ORDER BY rel_path",
+        (cleaned,),
+    ).fetchall()
+    if len(ci_rows) == 1:
+        return str(ci_rows[0]["rel_path"]), []
+    if len(ci_rows) > 1:
+        return None, [str(r["rel_path"]) for r in ci_rows[:10]]
+
+    suffix_rows = conn.execute(
+        "SELECT rel_path FROM files WHERE LOWER(rel_path) LIKE LOWER(?) ORDER BY rel_path",
+        (f"%/{cleaned}",),
+    ).fetchall()
+    if len(suffix_rows) == 1:
+        return str(suffix_rows[0]["rel_path"]), []
+    if len(suffix_rows) > 1:
+        return None, [str(r["rel_path"]) for r in suffix_rows[:10]]
+    return None, []
+
+
 def outline(conn, rel_path: str) -> dict | None:
-    f = conn.execute("SELECT id, rel_path, language, lines FROM files WHERE rel_path = ?", (rel_path,)).fetchone()
+    resolved, _candidates = resolve_indexed_path(conn, rel_path)
+    if resolved is None:
+        return None
+    f = conn.execute("SELECT id, rel_path, language, lines FROM files WHERE rel_path = ?", (resolved,)).fetchone()
     if f is None:
         return None
     rows = conn.execute(

@@ -1,0 +1,75 @@
+{
+  "schema_version": 1,
+  "id": "task-15",
+  "kind": "task",
+  "number": 15,
+  "title": "Emit block child nodes for large dispatcher functions (if/elif command branches and section headers)",
+  "status": "review",
+  "priority": "high",
+  "area": "indexing-parsers",
+  "tags": [
+    "parsers",
+    "blocks",
+    "dispatcher",
+    "embeddings"
+  ],
+  "created": "2026-11-19",
+  "updated": "2026-11-19",
+  "horizon": "now",
+  "effort": "m",
+  "goal": "",
+  "relations": {
+    "blocks": [],
+    "blocked_by": [],
+    "depends_on": [],
+    "related": [],
+    "parent": null,
+    "children": [],
+    "supersedes": [],
+    "superseded_by": [],
+    "invalidates": [],
+    "invalidated_by": []
+  },
+  "sections": {
+    "what": "In src/codesearch/parsers/py_parser.py (and ts_parser.mjs), automatically emit kind='block' child nodes for top-level dispatch branches (if/elif command checks, switch cases) or section headers inside large functions (>120 lines).",
+    "why": "Monolithic dispatcher functions like VirtualWorld's 1,674-line handle_take_action(app) contain 60+ distinct feature branches inside a single def. Indexing only one function node per def buries branch #45 ('guess time' at line 1820) 35 KB deep where it has no symbol name of its own and falls outside the embedding window.",
+    "how": "",
+    "verify": "1. Run pytest tests/test_codesearch_parsers.py -q.\\n2. Parse routes/action_handlers.py and verify handle_take_action emits block child nodes for branches such as guess time, relieve, and disarm with exact line ranges.",
+    "acceptance": [
+      {
+        "text": "py_parser.py and ts_parser.mjs emit child block nodes for large functions (>120 lines) covering top-level if/elif/switch dispatch branches (e.g. cmd == / cmd.startswith) and section comment blocks",
+        "done": true
+      },
+      {
+        "text": "Each emitted block node records accurate line_start/line_end, qualified_name (e.g. handle_take_action::[guess time]), and source slice so both FTS5 and embedder.py (kind == 'block') index it as a first-class hit",
+        "done": true
+      },
+      {
+        "text": "Parser unit tests in tests/test_codesearch_parsers.py verify sub-block extraction on multi-branch dispatcher functions",
+        "done": true
+      }
+    ],
+    "files": [
+      "src/codesearch/parsers/py_parser.py",
+      "src/codesearch/parsers/ts_parser.mjs",
+      "tests/test_codesearch_parsers.py"
+    ],
+    "custom": {}
+  },
+  "links": {
+    "wiki": [],
+    "docs": [],
+    "commits": [],
+    "urls": []
+  },
+  "evidence": [],
+  "invalidation": null,
+  "extra": {},
+  "history": [
+    {
+      "from": "todo",
+      "to": "review",
+      "at": "2026-11-19T20:05:50Z"
+    }
+  ]
+}

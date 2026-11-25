@@ -15,7 +15,10 @@ spaces with different dimensions. RRF only needs ranks, which is exactly why it 
 from __future__ import annotations
 
 import datetime as dt
+import itertools
 import logging
+import math
+import os
 import re
 import sqlite3
 import threading
@@ -28,6 +31,7 @@ from .db import split_words
 from .embedder import VectorIndex, embed_query, image_query, schedule_pack_warmup
 
 _log = diag.get_logger("search")
+_DEFAULT_EMBED_MODEL = config.EMBED_MODEL
 
 STOPWORDS = {
     "a", "an", "the", "of", "to", "in", "on", "for", "and", "or", "is", "are", "was", "were",
@@ -39,10 +43,73 @@ STOPWORDS = {
 PART_FTS_COLUMNS = {
     "filename": ("rel_path", "words"),
     "function_name": ("name", "words"),
-    "function": ("signature",),
+    "function": ("signature", "source", "words"),
     "comment": ("docstring",),
 }
-PART_KINDS = {"filename": ("file",), "image": ("file",)}
+PART_KINDS = {
+    "filename": ("file",),
+    "image": ("file",),
+    "function": ("function", "method", "class", "block"),
+}
+
+
+def _path_like_pattern(raw: str) -> str:
+    """Normalize a repo-relative path prefix or glob (* / **) into a SQLite LIKE pattern."""
+    cleaned = raw.replace("\\", "/").strip()
+    while cleaned.startswith("./"):
+        cleaned = cleaned[2:]
+    cleaned = cleaned.lstrip("/")
+    if not cleaned:
+        return ""
+    has_glob = "*" in cleaned
+    cleaned = cleaned.rstrip("%")
+    # Collapse ** and * to SQLite LIKE % wildcard.
+    cleaned = re.sub(r"\*+", "%", cleaned)
+    if not has_glob and not cleaned.endswith("%"):
+        cleaned += "%"
+    return cleaned
+
+
+def build_quorum_fts_expression(
+    tokens: list[str],
+    min_match: int,
+    columns: tuple[str, ...] | None,
+    *,
+    should_terms: list[str] | None = None,
+    not_terms: list[str] | None = None,
+) -> str:
+    """Build an FTS5 MATCH expression requiring at least `min_match` distinct query tokens."""
+    unique_tokens: list[str] = []
+    for tok in tokens:
+        if tok and tok not in unique_tokens:
+            unique_tokens.append(tok)
+    if not unique_tokens:
+        return ""
+    # Cap combinatorial explosion while preserving the highest-signal tokens.
+    capped = unique_tokens[:8]
+    quorum_k = max(2, min(min_match, len(capped)))
+    combos = [
+        "(" + " ".join(f'"{tok}"' for tok in combo) + ")"
+        for combo in itertools.combinations(capped, quorum_k)
+    ]
+    pos_groups = ["(" + " OR ".join(combos) + ")"]
+
+    should_q = [q for q in (_quote_term_fts(t) for t in (should_terms or [])) if q]
+    if should_q:
+        pos_groups.append("(" + " OR ".join(should_q) + ")" if len(should_q) > 1 else should_q[0])
+
+    pos_expr = " AND ".join(pos_groups) if len(pos_groups) > 1 else pos_groups[0]
+
+    not_q = [q for q in (_quote_term_fts(t) for t in (not_terms or [])) if q]
+    if not_q:
+        neg_expr = " OR ".join(not_q)
+        body = f"({pos_expr}) NOT ({neg_expr})"
+    else:
+        body = pos_expr
+
+    if columns:
+        return "{" + " ".join(columns) + "} : (" + body + ")"
+    return body
 
 
 _DATE_ONLY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -162,14 +229,43 @@ class Searcher:
         )
         self._vec_lock = vector_lock if vector_lock is not None else threading.RLock()
         self._background_pack_build = background_pack_build
+        self._init_embed_model = config.EMBED_MODEL
         self.last_vector_error: str | None = None
         self.last_rerank_error: str | None = None
         self.last_timings: dict[str, object] = {}
 
+    def _active_text_model(self) -> str:
+        """Resolve the active text embedding model dynamically, honoring runtime overrides."""
+        current = config.EMBED_MODEL
+        if "CODESEARCH_EMBED_MODEL" in os.environ or current != _DEFAULT_EMBED_MODEL:
+            return current
+        try:
+            has_current = self.conn.execute(
+                "SELECT 1 FROM vec_cache WHERE model = ? LIMIT 1",
+                (current,),
+            ).fetchone()
+            if has_current is not None:
+                return current
+        except sqlite3.Error:
+            pass
+        meta_m = db.get_meta(self.conn, "embed_model", "")
+        if meta_m:
+            return meta_m
+        try:
+            row = self.conn.execute(
+                "SELECT model FROM vec_cache WHERE model != ? ORDER BY rowid DESC LIMIT 1",
+                (config.IMAGE_EMBED_MODEL,),
+            ).fetchone()
+            if row and row[0]:
+                return str(row[0])
+        except sqlite3.Error:
+            pass
+        return current
+
     def _vec_key(self) -> tuple:
         gen = db.get_meta(self.conn, "vec_generation", "")
         row = self.conn.execute("SELECT COALESCE(MAX(rowid), 0) FROM vec_cache").fetchone()
-        return (gen, int(row[0] or 0), config.EMBED_MODEL, config.IMAGE_EMBED_MODEL)
+        return (gen, int(row[0] or 0), self._active_text_model(), config.IMAGE_EMBED_MODEL)
 
     @property
     def vectors(self) -> VectorIndex:
@@ -178,7 +274,7 @@ class Searcher:
         key = self._vec_key()
         with self._vec_lock:
             if self._vectors is None or key != self._vec_count:
-                self._vectors = VectorIndex(self.conn)
+                self._vectors = VectorIndex(self.conn, model=self._active_text_model())
                 self._vec_count = key
             return self._vectors
 
@@ -195,17 +291,21 @@ class Searcher:
                 must_terms: list[str] | None = None,
                 should_terms: list[str] | None = None,
                 not_terms: list[str] | None = None,
-                not_paths: list[str] | None = None) -> list[tuple[int, float]]:
-        if not tokens and not must_terms and not should_terms:
-            return []
-        cols = PART_FTS_COLUMNS.get(part) if part else None
-        if must_terms or should_terms or not_terms:
-            expr = build_boolean_fts_expression(
-                tokens, match_all, cols,
-                must_terms=must_terms, should_terms=should_terms, not_terms=not_terms,
-            )
+                not_paths: list[str] | None = None,
+                raw_expr: str | None = None) -> list[tuple[int, float]]:
+        if raw_expr is not None:
+            expr = raw_expr
         else:
-            expr = fts_expression(tokens, match_all, cols)
+            if not tokens and not must_terms and not should_terms:
+                return []
+            cols = PART_FTS_COLUMNS.get(part) if part else None
+            if must_terms or should_terms or not_terms:
+                expr = build_boolean_fts_expression(
+                    tokens, match_all, cols,
+                    must_terms=must_terms, should_terms=should_terms, not_terms=not_terms,
+                )
+            else:
+                expr = fts_expression(tokens, match_all, cols)
         if not expr:
             return []
         bm25_weights = ", ".join(str(w) for w in config.BM25_WEIGHTS)
@@ -268,13 +368,19 @@ class Searcher:
             sql += " AND f.language IN (%s)" % ",".join("?" * len(languages))
             params += list(languages)
         if path_prefix:
-            sql += " AND f.rel_path LIKE ?"
-            params.append(path_prefix.replace("\\", "/").rstrip("%") + "%")
+            like_pat = _path_like_pattern(path_prefix)
+            if like_pat:
+                sql += " AND f.rel_path LIKE ?"
+                params.append(like_pat)
         for np_item in not_paths or []:
-            np_clean = np_item.replace("\\", "/").strip().strip("%")
-            if np_clean:
-                sql += " AND f.rel_path NOT LIKE ? AND f.rel_path NOT LIKE ?"
-                params.extend([f"{np_clean}%", f"%/{np_clean}%"])
+            np_pat = _path_like_pattern(np_item)
+            if np_pat:
+                if np_pat.startswith("%"):
+                    sql += " AND f.rel_path NOT LIKE ?"
+                    params.append(np_pat)
+                else:
+                    sql += " AND f.rel_path NOT LIKE ? AND f.rel_path NOT LIKE ?"
+                    params.extend([np_pat, f"%/{np_pat}"])
         if after_ts is not None:
             sql += " AND f.mtime >= ?"
             params.append(after_ts)
@@ -286,8 +392,9 @@ class Searcher:
     # ------------------------------------------------------------ semantic
     def _available_parts(self, parts: tuple[str, ...]) -> tuple[str, ...]:
         avail: list[str] = []
+        active_model = self._active_text_model()
         for part in parts:
-            model = config.model_for_part(part)
+            model = config.IMAGE_EMBED_MODEL if part == config.IMAGE_PART else active_model
             row = self.conn.execute(
                 "SELECT 1 FROM node_parts p "
                 "JOIN vec_cache c ON c.part = p.part AND c.hash = p.hash AND c.model = ? "
@@ -317,6 +424,7 @@ class Searcher:
             vi = VectorIndex(
                 self.conn,
                 parts=parts,
+                model=self._active_text_model(),
                 allow_sql_build=not self._background_pack_build,
             )
             load_ms = (time.perf_counter() - load_t0) * 1000.0
@@ -374,7 +482,14 @@ class Searcher:
             txt_qvec = None
             if text_parts:
                 t_eq = time.perf_counter()
-                txt_qvec = embed_query(query)
+                active_model = self._active_text_model()
+                if active_model == config.EMBED_MODEL:
+                    txt_qvec = embed_query(query)
+                else:
+                    try:
+                        txt_qvec = embed_query(query, model=active_model)
+                    except TypeError:
+                        txt_qvec = embed_query(query)
                 if stats_out is not None:
                     stats_out["embed_query_ms"] = round((time.perf_counter() - t_eq) * 1000.0, 2)
             vi = self._part_vectors(avail, stats_out=stats_out)
@@ -499,9 +614,46 @@ class Searcher:
                 must_terms=must_clean or None, should_terms=should_clean or None,
                 not_terms=not_clean or None, not_paths=not_paths or None,
             )
-            kw_ids = {i for i, _ in ranked}
             eff_and = match_all or bool(must_clean)
             add_kw(ranked, config.FTS_WEIGHT if eff_and else 0.45)
+            kw_ids = {i for i, _ in ranked}
+            # Quorum fallback for 4+ word queries when strict=False, no explicit must_terms,
+            # and strict AND yielded fewer than `limit` hits.
+            if match_all and not strict and not must_clean and len(tokens) >= 4 and len(ranked) < limit:
+                cols = PART_FTS_COLUMNS.get(part) if part else None
+                quorum_min = max(2, math.ceil(len(tokens) * 0.5))
+                quorum_expr = build_quorum_fts_expression(
+                    tokens,
+                    quorum_min,
+                    cols,
+                    should_terms=should_clean or None,
+                    not_terms=not_clean or None,
+                )
+                quorum_raw = self.keyword(
+                    tokens, False, kinds, languages, path_prefix, part,
+                    config.CANDIDATES, after_ts=after_ts, before_ts=before_ts,
+                    not_paths=not_paths or None, raw_expr=quorum_expr,
+                )
+                quorum_extra = [(nid, score) for nid, score in quorum_raw if nid not in kw_ids]
+                if quorum_extra:
+                    add_kw(quorum_extra, config.FTS_WEIGHT * 0.75)
+                    kw_ids.update(nid for nid, _ in quorum_extra)
+                    ranked = list(ranked) + quorum_extra
+                    timings["kw_quorum_fallback"] = True
+                    timings["kw_or_fallback"] = True
+            # Soft OR fallback for multi-word natural-language queries when strict=False,
+            # no explicit must_terms were supplied, and neither AND nor quorum yielded any FTS hits.
+            if not ranked and match_all and not strict and not must_clean and len(tokens) >= 3:
+                ranked = self.keyword(
+                    tokens, False, kinds, languages, path_prefix, part,
+                    config.CANDIDATES, after_ts=after_ts, before_ts=before_ts,
+                    must_terms=None, should_terms=should_clean or None,
+                    not_terms=not_clean or None, not_paths=not_paths or None,
+                )
+                eff_and = False
+                timings["kw_or_fallback"] = True
+                kw_ids = {i for i, _ in ranked}
+                add_kw(ranked, 0.45)
             timings["kw_ms"] = round((time.perf_counter() - t_kw) * 1000.0, 2)
             timings["kw_hits"] = len(ranked)
         if semantic and not (strict and keyword and len(kw_ids) == 0):
@@ -541,6 +693,8 @@ class Searcher:
             block_ids = self._block_node_ids(set(hits.keys()))
             for bid in block_ids:
                 hits[bid].score *= config.BLOCK_UNREQUESTED_WEIGHT
+        if hits:
+            self._apply_terminal_task_weights(hits, path_prefix)
         ordered = sorted(hits.values(), key=lambda h: -h.score)
         self.last_total_matched = len(ordered)
 
@@ -556,7 +710,7 @@ class Searcher:
             mat_slowest = ""
             for h in pool_hits:
                 h_t0 = time.perf_counter()
-                node = self._materialize(h)
+                node = self._materialize(h, include_relations=False)
                 h_ms = (time.perf_counter() - h_t0) * 1000.0
                 if h_ms > mat_max_ms:
                     mat_max_ms = h_ms
@@ -587,6 +741,8 @@ class Searcher:
                     self.last_rerank_error = str(rr_info["error"])
                     timings["rerank_err"] = self.last_rerank_error
                 out_hits = pool_nodes[offset:offset + limit] if offset else pool_nodes[:limit]
+            for node in out_hits:
+                node["relations"] = graph.summary(self.conn, node["id"])
         else:
             paged = ordered[offset:offset + limit] if offset else ordered[:limit]
             t_mat = time.perf_counter()
@@ -649,14 +805,55 @@ class Searcher:
             out.update(r[0] for r in self.conn.execute(sql, params))
         return out
 
-    def _materialize(self, h: Hit) -> dict:
+    def _apply_terminal_task_weights(self, hits: dict[int, Hit], path_prefix: str | None) -> None:
+        """Down-weight terminal taskweave JSON nodes unless caller explicitly targeted that terminal folder."""
+        done_w = config.TASK_DONE_WEIGHT
+        term_w = config.TASK_TERMINAL_WEIGHT
+        if done_w == 1.0 and term_w == 1.0:
+            return
+        norm_prefix = (path_prefix or "").replace("\\", "/").lower()
+        id_list = list(hits.keys())
+        for i in range(0, len(id_list), 500):
+            chunk = id_list[i:i + 500]
+            rows = self.conn.execute(
+                "SELECT n.id, f.rel_path, n.signature FROM nodes n "
+                "JOIN files f ON f.id = n.file_id "
+                "WHERE f.language = 'json' AND n.id IN (%s)" % ",".join("?" * len(chunk)),
+                chunk,
+            ).fetchall()
+            for r in rows:
+                rel_low = (r["rel_path"] or "").lower()
+                sig_low = (r["signature"] or "").lower()
+                is_superseded = (
+                    "/cancelled/" in rel_low or rel_low.startswith("tasks/cancelled/")
+                    or "/superseded/" in rel_low or rel_low.startswith("tasks/superseded/")
+                    or "/invalidated/" in rel_low or rel_low.startswith("tasks/invalidated/")
+                    or "task [cancelled]" in sig_low
+                    or "task [superseded]" in sig_low
+                    or "task [invalidated]" in sig_low
+                )
+                is_done = (
+                    not is_superseded
+                    and (
+                        "/done/" in rel_low or rel_low.startswith("tasks/done/")
+                        or "task [done]" in sig_low
+                    )
+                )
+                if is_superseded:
+                    if not any(tok in norm_prefix for tok in ("cancelled", "superseded", "invalidated")):
+                        hits[int(r["id"])].score *= term_w
+                elif is_done:
+                    if "done" not in norm_prefix:
+                        hits[int(r["id"])].score *= done_w
+
+    def _materialize(self, h: Hit, *, include_relations: bool = True) -> dict:
         node = graph.get_node(self.conn, h.node_id)
         node["score"] = round(h.score, 5)
         vec_sims = [raw for k, (_r, raw) in h.lists.items() if k.startswith("vec:")]
         node["sim"] = round(max(vec_sims), 4) if vec_sims else None
         node["matched"] = sorted(h.lists)
         node["ranks"] = {k: {"rank": r, "raw": round(raw, 4)} for k, (r, raw) in h.lists.items()}
-        node["relations"] = graph.summary(self.conn, h.node_id)
+        node["relations"] = graph.summary(self.conn, h.node_id) if include_relations else {}
         # Inline head snippet for file-kind hits so callers don't need a separate /api/code hop
         if node["kind"] == "file" and not node.get("source") and node.get("language") not in ("image", "pdf"):
             try:

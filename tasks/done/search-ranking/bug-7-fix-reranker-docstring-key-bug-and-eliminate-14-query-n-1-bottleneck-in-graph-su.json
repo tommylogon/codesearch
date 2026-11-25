@@ -1,0 +1,83 @@
+{
+  "schema_version": 1,
+  "id": "bug-7",
+  "kind": "bug",
+  "number": 7,
+  "title": "Fix reranker docstring key bug and eliminate 14-query N+1 bottleneck in graph.summary()",
+  "status": "done",
+  "priority": "high",
+  "area": "search-ranking",
+  "tags": [
+    "reranker",
+    "graph",
+    "performance",
+    "sqlite"
+  ],
+  "created": "2026-11-24",
+  "updated": "2026-11-25",
+  "horizon": "now",
+  "effort": "",
+  "goal": "",
+  "relations": {
+    "blocks": [],
+    "blocked_by": [],
+    "depends_on": [],
+    "related": [],
+    "parent": null,
+    "children": [],
+    "supersedes": [],
+    "superseded_by": [],
+    "invalidates": [],
+    "invalidated_by": []
+  },
+  "sections": {
+    "what": "Fix candidate_document_text() reading nonexistent 'doc' instead of 'docstring' during stage-2 reranking, skip graph.summary() on discarded rerank candidates, and collapse graph.summary() from 14 SQLite queries per hit to <= 4 queries while surfacing CONNECTS_TO edges.",
+    "why": "Stage-2 reranking silently drops all docstrings and Markdown section prose, and materializing 24 rerank candidates fires 360 sequential SQLite JOIN queries per search.",
+    "how": "Read node.get('docstring') or node.get('doc') in reranker.py; rewrite graph.summary() to run single outbound and single inbound grouped edge queries with CONNECTS_TO support; compute relations only for final paged hits in Searcher.search().",
+    "verify": "C:\\ProgramData\\miniconda3\\python.exe -m pytest F:\\AI\\codesearch\\tests\\test_codesearch_db.py -q",
+    "acceptance": [
+      {
+        "text": "reranker.candidate_document_text reads docstring (falling back to doc) so docstrings and section prose reach the stage-2 reranker",
+        "done": true
+      },
+      {
+        "text": "graph.summary collapses outbound and inbound edge queries into batched queries (<= 4 SQL queries per node) and includes connects_to and connected_from",
+        "done": true
+      },
+      {
+        "text": "Searcher._materialize defers graph.summary() until after stage-2 reranking slices to final limit hits",
+        "done": true
+      },
+      {
+        "text": "Unit tests verify docstring inclusion in reranker candidate text and SQL query count <= 4 in graph.summary()",
+        "done": true
+      }
+    ],
+    "files": [
+      "src/codesearch/reranker.py",
+      "src/codesearch/graph.py",
+      "src/codesearch/search.py",
+      "tests/test_codesearch_db.py"
+    ],
+    "custom": {}
+  },
+  "links": {
+    "wiki": [],
+    "docs": [],
+    "commits": [],
+    "urls": []
+  },
+  "evidence": [
+    "pytest F:\\AI\\codesearch\\tests: 72 passed"
+  ],
+  "invalidation": null,
+  "extra": {},
+  "history": [
+    {
+      "from": "todo",
+      "to": "done",
+      "at": "2026-11-25T10:26:13Z",
+      "reason": "Implemented and verified"
+    }
+  ]
+}
