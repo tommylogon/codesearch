@@ -1,0 +1,90 @@
+{
+  "schema_version": 1,
+  "id": "task-21",
+  "kind": "task",
+  "number": 21,
+  "title": "Add writable index flag and memory vault registration to registry and CLI",
+  "status": "done",
+  "priority": "high",
+  "area": "memory",
+  "tags": [
+    "memory",
+    "registry",
+    "cli",
+    "mcp",
+    "safety"
+  ],
+  "created": "2026-11-28",
+  "updated": "2026-11-28",
+  "horizon": "now",
+  "effort": "S",
+  "goal": "Local-first agentic memory inside codesearch",
+  "relations": {
+    "blocks": [
+      "task-24"
+    ],
+    "blocked_by": [],
+    "depends_on": [],
+    "related": [],
+    "parent": "epic-1",
+    "children": [],
+    "supersedes": [],
+    "superseded_by": [],
+    "invalidates": [],
+    "invalidated_by": []
+  },
+  "sections": {
+    "what": "Add a writable flag to codesearch's multi-index registry so designated Markdown memory vaults (such as F:/AI/memory) can be explicitly opted in for agent writes while keeping all code and lore indexes strictly read-only.",
+    "why": "Write-side memory MCP tools must never accidentally create or edit files inside source code repositories like code or viwo. An explicit registry-level writable gate makes agent memory writes safe by default.",
+    "how": "Extend IndexEntry dataclass in registry.py with writable: bool = False. Update _coerce_entry and save_file_registry to read/write the flag (omitting it when False for clean diffs). Ensure upsert_entry(..., writable: bool | None = None) preserves existing.writable when writable is None so subsequent `codesearch index` runs never silently wipe writable=True. Add --writable flag to `registry add` in cli.py. Include writable in registry.index_summary() (backing both CLI registry list and MCP list_indexes) and add registry.require_writable_index() rejecting read-only or synthetic path-only entries.",
+    "verify": "pytest tests/test_registry.py && python -m codesearch registry add --help",
+    "acceptance": [
+      {
+        "text": "IndexEntry supports writable: bool = False and persists it cleanly in ~/.codesearch/indexes.json without breaking existing entries",
+        "done": true
+      },
+      {
+        "text": "registry.upsert_entry() accepts writable: bool | None = None and preserves existing.writable when None so running 'codesearch index' never silently resets writable to False",
+        "done": true
+      },
+      {
+        "text": "codesearch registry add accepts --writable (default False) and stores the flag in indexes.json",
+        "done": true
+      },
+      {
+        "text": "registry.index_summary() includes 'writable': entry.writable so both CLI registry list and MCP list_indexes expose it, while raw unregistered path resolutions remain writable=False",
+        "done": true
+      },
+      {
+        "text": "A shared require_writable_index helper raises a clear error if any write tool targets a read-only index, and unit tests verify persistence, upsert preservation, and read-only rejection",
+        "done": true
+      }
+    ],
+    "files": [
+      "src/codesearch/registry.py",
+      "src/codesearch/cli.py",
+      "src/codesearch/mcp_server.py",
+      "tests/test_registry.py"
+    ],
+    "custom": {}
+  },
+  "links": {
+    "wiki": [],
+    "docs": [],
+    "commits": [],
+    "urls": []
+  },
+  "evidence": [
+    "pytest F:\\AI\\codesearch\\tests: 76 passed"
+  ],
+  "invalidation": null,
+  "extra": {},
+  "history": [
+    {
+      "from": "todo",
+      "to": "done",
+      "at": "2026-11-28T17:54:16Z",
+      "reason": "Implemented and verified"
+    }
+  ]
+}

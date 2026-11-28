@@ -816,14 +816,17 @@ class Searcher:
         for i in range(0, len(id_list), 500):
             chunk = id_list[i:i + 500]
             rows = self.conn.execute(
-                "SELECT n.id, f.rel_path, n.signature FROM nodes n "
+                "SELECT n.id, f.rel_path, f.language, n.signature, fn.signature AS file_sig "
+                "FROM nodes n "
                 "JOIN files f ON f.id = n.file_id "
-                "WHERE f.language = 'json' AND n.id IN (%s)" % ",".join("?" * len(chunk)),
+                "LEFT JOIN nodes fn ON fn.file_id = f.id AND fn.kind = 'file' "
+                "WHERE f.language IN ('json', 'markdown') AND n.id IN (%s)" % ",".join("?" * len(chunk)),
                 chunk,
             ).fetchall()
             for r in rows:
                 rel_low = (r["rel_path"] or "").lower()
                 sig_low = (r["signature"] or "").lower()
+                fsig_low = (r["file_sig"] or "").lower()
                 is_superseded = (
                     "/cancelled/" in rel_low or rel_low.startswith("tasks/cancelled/")
                     or "/superseded/" in rel_low or rel_low.startswith("tasks/superseded/")
@@ -831,9 +834,11 @@ class Searcher:
                     or "task [cancelled]" in sig_low
                     or "task [superseded]" in sig_low
                     or "task [invalidated]" in sig_low
+                    or "markdown [superseded]" in fsig_low
                 )
                 is_done = (
                     not is_superseded
+                    and r["language"] == "json"
                     and (
                         "/done/" in rel_low or rel_low.startswith("tasks/done/")
                         or "task [done]" in sig_low

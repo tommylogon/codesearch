@@ -14,6 +14,53 @@ _HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 _FENCE = re.compile(r"^(\s*)(```+|~~~+)\s*([\w+-]*)")
 _LINK = re.compile(r"(?<!\!)\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 _WIKI = re.compile(r"\[\[(?:([^\]|#]+))?(?:#([^\]|]+))?(?:\|[^\]]*)?\]\]")
+_OBSERVATION = re.compile(r"^\s*[-*]\s+\[([a-zA-Z0-9_-]{2,40})\]\s+(.+)$")
+_TYPED_REL = re.compile(r"^\s*[-*]\s+([a-z][a-z0-9_]{1,40})\s+\[\[(?:([^\]|#]+))?(?:#([^\]|]+))?(?:\|[^\]]*)?\]\]\s*(.*)$")
+
+
+def parse_frontmatter_meta(fm_text: str) -> dict[str, object]:
+    """Zero-dependency YAML frontmatter key/value & list parser (with optional PyYAML fallback)."""
+    if not fm_text or not fm_text.strip():
+        return {}
+    meta: dict[str, object] = {}
+    current_list_key: str | None = None
+    for raw in fm_text.splitlines():
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if current_list_key and stripped.startswith("- "):
+            item = stripped[2:].strip().strip("\"'")
+            if item:
+                meta.setdefault(current_list_key, [])
+                if isinstance(meta[current_list_key], list):
+                    meta[current_list_key].append(item)
+            continue
+        if ":" not in raw:
+            current_list_key = None
+            continue
+        key, val_part = raw.split(":", 1)
+        key_clean = key.strip().lower()
+        val_clean = val_part.strip()
+        if not key_clean:
+            current_list_key = None
+            continue
+        if not val_clean:
+            meta[key_clean] = []
+            current_list_key = key_clean
+            continue
+        current_list_key = None
+        if val_clean.startswith("[") and val_clean.endswith("]") and not (
+        val_clean.startswith("[[") and val_clean.endswith("]]")
+    ):
+            inner = val_clean[1:-1].strip()
+            meta[key_clean] = [
+                part.strip().strip("\"'")
+                for part in inner.split(",")
+                if part.strip().strip("\"'")
+            ]
+        else:
+            meta[key_clean] = val_clean.strip("\"'")
+    return meta
 
 
 def _frontmatter(lines: list[str]) -> tuple[str, int]:
@@ -33,8 +80,27 @@ def parse(src: str, rel_path: str = "") -> dict:
     lines = src.splitlines()
     result = {"file_doc": "", "nodes": [], "refs": []}
     fm, start = _frontmatter(lines)
+    fm_meta = parse_frontmatter_meta(fm)
     result["file_doc"] = fm
+    result["frontmatter"] = fm_meta
+    status_val = str(fm_meta.get("status") or "").strip().lower()
+    if status_val and status_val != "active":
+        result["file_signature"] = f"markdown [{status_val}]"
     nodes, refs = result["nodes"], result["refs"]
+
+    # Emit superseded_by wikilink ref from frontmatter when present.
+    sup_by = str(fm_meta.get("superseded_by") or "").strip()
+    if sup_by:
+        sup_match = _WIKI.search(sup_by)
+        sup_target = (sup_match.group(1) or sup_match.group(2) or "").strip() if sup_match else sup_by.strip("[] ")
+        if sup_target:
+            refs.append({
+                "source": "",
+                "kind": "LINKS_TO",
+                "target": sup_target,
+                "qualifier": "wiki_rel",
+                "meta": "rel:superseded_by",
+            })
 
     stack: list[tuple[int, str]] = []        # (level, qname)
     cur: dict | None = None
@@ -104,6 +170,42 @@ def parse(src: str, rel_path: str = "") -> dict:
             ensure_intro(line_no)
         if cur is not None:
             prose.append(line)
+            obs_match = _OBSERVATION.match(line)
+            if obs_match:
+                cat = obs_match.group(1).strip().lower()
+                obs_text = obs_match.group(2).strip()
+                obs_qname = f"{cur['qname']}::obs:{cat}@{line_no}"
+                nodes.append({
+                    "qname": obs_qname,
+                    "kind": "observation",
+                    "name": f"[{cat}]",
+                    "parent": cur["qname"],
+                    "signature": f"[{cat}]",
+                    "docstring": obs_text,
+                    "source": "",
+                    "line_start": line_no,
+                    "line_end": line_no,
+                })
+                link_refs(obs_text, obs_qname)
+                continue
+            rel_match = _TYPED_REL.match(line)
+            if rel_match:
+                rel_type = rel_match.group(1).strip().lower()
+                page = (rel_match.group(2) or "").strip()
+                anchor = (rel_match.group(3) or "").strip()
+                target = page or anchor
+                if target:
+                    refs.append({
+                        "source": cur["qname"],
+                        "kind": "LINKS_TO",
+                        "target": target,
+                        "qualifier": "wiki_rel",
+                        "meta": f"rel:{rel_type}",
+                    })
+                trailing = (rel_match.group(4) or "").strip()
+                if trailing:
+                    link_refs(trailing, cur["qname"])
+                continue
             link_refs(line, cur["qname"])
     if in_fence is not None:
         in_fence["line_end"] = len(lines)

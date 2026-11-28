@@ -83,15 +83,25 @@ Prefer `codesearch` over blind `grep` loops or reading entire large files. `code
 Every index-scoped tool REQUIRES `index` (alias from `list_indexes()` or indexed repository path). No default index is assumed.
 
 - `list_indexes()`
-  - List all registered/discovered indexes with paths, readiness, and vector-pack status. Call this first if unsure which `index` to pass.
-- `search_code(index, query="", part=None, kind=None, language=None, path=None, strict=False, must_terms=None, should_terms=None, not_terms=None, rerank=None, limit=8, after=None, before=None)`
-  - Hybrid keyword + semantic search. Every result already includes its 1-hop graph relations (`called_by`, `calls`, `referenced_by`, `reads`, `writes`).
-  - `part`: `"filename"` | `"function_name"` | `"function"` | `"comment"` (use `"comment"` for docstrings, design comments, and Markdown/JSON prose).
-  - `kind`: `"file"` | `"class"` | `"function"` | `"method"` | `"variable"` | `"comment"` | `"section"` | `"block"` | `"element"`.
-  - `language`: `"python"` | `"typescript"` | `"javascript"` | `"markdown"` | `"json"` | `"csv"` | `"html"` | `"text"` | `"pdf"`.
+  - List all registered/discovered indexes with paths, readiness, `writable` status, and vector-pack status. Call this first if unsure which `index` to pass.
+- `search_code(index, query="", part=None, kind=None, language=None, path=None, not_path=None, strict=False, must_terms=None, should_terms=None, not_terms=None, rerank=None, limit=8, offset=0, after=None, before=None)`
+  - Hybrid keyword + semantic search returning `total_matched` and results with 1-hop graph relations (`called_by`, `calls`, `referenced_by`, `links_to`, `connects_to`). Supports `*`/`**` globs in `path` and `not_path`, plus automatic FTS5 quorum fallback for 4+ word queries when `strict=False`.
+  - `part`: `"filename"` | `"function_name"` | `"function"` | `"comment"` (use `"comment"` for docstrings, design comments, observations, and Markdown/JSON prose; `"function"` searches signatures + full bodies).
+  - `kind`: `"file"` | `"class"` | `"function"` | `"method"` | `"variable"` | `"comment"` | `"section"` | `"observation"` | `"block"` | `"record"` | `"tag"` | `"element"`.
+  - `language`: `"python"` | `"typescript"` | `"javascript"` | `"markdown"` | `"json"` | `"csv"` | `"html"` | `"text"` | `"pdf"` | `"image"`.
   - `must_terms` / `should_terms` / `not_terms`: explicit AND / OR / NOT boolean term lists (`not_terms` also excludes semantic hits).
   - `strict=True`: require a keyword match (vectors only re-rank).
   - `rerank=True`: run optional stage-2 cross-encoder reranking (e.g. `Qwen3-Reranker-0.6B` via llama.cpp `/v1/rerank`).
+- `refresh_index(index, force=False, embed=False, embed_limit=500)`
+  - Incrementally re-scan modified files in a registered index (and optionally embed/pack) without shelling out.
+- `write_memory(index, title, observations=None, relations=None, body="", tags=None, folder="", mode="create", filename="", embed=True)`
+  - Write or append an Obsidian-compatible Markdown memory note inside a `writable=True` vault index (`codesearch registry add <path> --name memory --writable`) and immediately re-index it. Rejects read-only code indexes.
+- `supersede_memory(index, old_note, new_title, observations=None, relations=None, body="", tags=None, folder="", reason="", embed=True)`
+  - Create a replacement note with `- supersedes [[old_stem]]` and atomically mark the old note `status: superseded` with `superseded_by: [[new_stem]]`.
+- `build_context(index, target, depth=2, compact=False, include_superseded=False)`
+  - Walk 1..4 hops of incoming/outgoing typed wikilink relations (rolled up at the file level) and bundle the target note, observations, and linked context in one call. Set `compact=True` for token-efficient observations + relation triples only.
+- `recent_memories(index, days=7, category=None, limit=20, include_superseded=False)`
+  - Return recently updated active notes and matching `[category]` observations for fast cold-start session recall.
 - `code_neighbors(index, symbol, direction="both", depth=1)`
   - Walk `callers`, `callees`, or `both` up to `depth=4` hops for any function, method (`Class::method`), or variable.
 - `find_references(index, symbol)`

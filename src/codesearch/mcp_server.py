@@ -58,7 +58,7 @@ try:
     from fastmcp import FastMCP                                  # noqa: E402
     from fastmcp.utilities.types import Image                    # noqa: E402
 
-    from . import config, db, diag, embedder, graph, indexer, registry, renderer  # noqa: E402
+    from . import config, db, diag, embedder, graph, indexer, memory, registry, renderer  # noqa: E402
     from .parsers import pdf_parser                              # noqa: E402
     from .search import Searcher                                 # noqa: E402
 except BaseException as _boot_exc:
@@ -370,7 +370,7 @@ _SEARCH_CODE_PARAM_DOCS = {
         "May be empty ('') when using `must_terms` or `should_terms` alone."
     ),
     "part": "Optional vector space filter: 'comment' (docstrings/prose), 'function' (signatures + full code bodies), 'function_name' (symbol names/paths), 'filename' (file paths), or 'image'.",
-    "kind": "Optional AST/doc node kind: 'file', 'class', 'function', 'method', 'variable', 'comment', 'section', 'block' (fenced code or large-function chunk), 'record', or 'tag'.",
+    "kind": "Optional AST/doc node kind: 'file', 'class', 'function', 'method', 'variable', 'comment', 'section', 'observation', 'block' (fenced code or large-function chunk), 'record', or 'tag'.",
     "language": "Optional language filter: 'python', 'typescript', 'javascript', 'markdown', 'json', 'csv', 'html', 'text', 'pdf', or 'image'.",
     "path": "Optional repo-relative folder/file prefix using forward slashes ONLY (e.g. 'engine/', 'docs/'). NEVER pass an absolute path like 'F:\\AI\\...'.",
     "not_path": "Optional repo-relative path prefix(es) to exclude (e.g. 'tests/' or ['tests/', 'docs/virtualWorld/dev_tasks/']).",
@@ -752,6 +752,189 @@ async def refresh_index(
                 conn.close()
 
     return await anyio.to_thread.run_sync(_run, limiter=_INDEX_LIMITER)
+
+
+def _invalidate_vector_cache(entry: registry.IndexEntry) -> None:
+    cache_key = str(entry.path).lower()
+    with _caches_lock:
+        vcache = _vector_caches.get(cache_key)
+        vlock = _vector_locks.get(cache_key)
+        if vcache is not None and vlock is not None:
+            with vlock:
+                vcache.clear()
+
+
+@mcp.tool()
+async def write_memory(
+    index: str,
+    title: str,
+    observations: list[dict | str] | None = None,
+    relations: list[dict | str] | None = None,
+    body: str = "",
+    tags: list[str] | None = None,
+    folder: str = "",
+    mode: str = "create",
+    filename: str = "",
+    embed: bool = True,
+) -> dict:
+    """Create, overwrite, or append an Obsidian-compatible Markdown memory note in a writable vault index and immediately re-index it."""
+
+    def _run() -> dict:
+        with _trace_tool("write_memory", index=index, title=title[:60], mode=mode) as span:
+            try:
+                entry = registry.require_writable_index(index, extra_specs=_CLI_INDEX_SPECS)
+            except registry.IndexResolutionError as exc:
+                span["error"] = "index_resolve"
+                return _index_error_payload(exc, getattr(exc, "available", None))
+            except PermissionError as exc:
+                span["error"] = "read_only_index"
+                return {"error": str(exc)}
+            try:
+                res = memory.write_memory(
+                    entry.path,
+                    entry.db_path,
+                    title=title,
+                    observations=observations,
+                    relations=relations,
+                    body=body,
+                    tags=tags,
+                    folder=folder,
+                    mode=mode,
+                    filename=filename,
+                    embed=embed,
+                    embed_timeout=1.5,
+                )
+                _invalidate_vector_cache(entry)
+                res["index"] = entry.id
+                span["path"] = res.get("path")
+                return res
+            except Exception as exc:
+                span["error"] = str(exc)
+                return {"index": entry.id, "error": str(exc)}
+
+    return await anyio.to_thread.run_sync(_run, limiter=_INDEX_LIMITER)
+
+
+@mcp.tool()
+async def supersede_memory(
+    index: str,
+    old_note: str,
+    new_title: str,
+    observations: list[dict | str] | None = None,
+    relations: list[dict | str] | None = None,
+    body: str = "",
+    tags: list[str] | None = None,
+    folder: str = "",
+    reason: str = "",
+    embed: bool = True,
+) -> dict:
+    """Create a replacement note with `- supersedes [[old_stem]]` and atomically mark the old note `status: superseded`."""
+
+    def _run() -> dict:
+        with _trace_tool("supersede_memory", index=index, old_note=old_note[:60]) as span:
+            try:
+                entry = registry.require_writable_index(index, extra_specs=_CLI_INDEX_SPECS)
+            except registry.IndexResolutionError as exc:
+                span["error"] = "index_resolve"
+                return _index_error_payload(exc, getattr(exc, "available", None))
+            except PermissionError as exc:
+                span["error"] = "read_only_index"
+                return {"error": str(exc)}
+            try:
+                res = memory.supersede_memory(
+                    entry.path,
+                    entry.db_path,
+                    old_note=old_note,
+                    new_title=new_title,
+                    observations=observations,
+                    relations=relations,
+                    body=body,
+                    tags=tags,
+                    folder=folder,
+                    reason=reason,
+                    embed=embed,
+                    embed_timeout=1.5,
+                )
+                _invalidate_vector_cache(entry)
+                res["index"] = entry.id
+                span["new_path"] = res.get("new_path")
+                return res
+            except Exception as exc:
+                span["error"] = str(exc)
+                return {"index": entry.id, "error": str(exc)}
+
+    return await anyio.to_thread.run_sync(_run, limiter=_INDEX_LIMITER)
+
+
+@mcp.tool()
+async def build_context(
+    index: str,
+    target: str,
+    depth: int = 2,
+    compact: bool = False,
+    include_superseded: bool = False,
+) -> dict:
+    """Bundle a memory note, its observations, and 1..depth hops of incoming/outgoing typed wikilink relations in one call."""
+
+    def _run(entry: registry.IndexEntry, conn, _searcher, span: dict) -> dict:
+        try:
+            res = memory.build_context(
+                conn,
+                entry.path,
+                target=target,
+                depth=depth,
+                compact=compact,
+                include_superseded=include_superseded,
+            )
+            res["index"] = entry.id
+            span["related"] = len(res.get("related", []))
+            return res
+        except Exception as exc:
+            span["error"] = str(exc)
+            return {"index": entry.id, "error": str(exc)}
+
+    return await _call_index_async(
+        "build_context",
+        index,
+        _run,
+        target=target,
+        depth=depth,
+        compact=compact,
+        include_superseded=include_superseded,
+    )
+
+
+@mcp.tool()
+async def recent_memories(
+    index: str,
+    days: int = 7,
+    category: str | None = None,
+    limit: int = 20,
+    include_superseded: bool = False,
+) -> dict:
+    """Return recently updated active memory notes and matching observation bullets for cold-start session recall."""
+
+    def _run(entry: registry.IndexEntry, conn, _searcher, span: dict) -> dict:
+        res = memory.recent_memories(
+            conn,
+            days=days,
+            category=category,
+            limit=limit,
+            include_superseded=include_superseded,
+        )
+        res["index"] = entry.id
+        span["count"] = res.get("count", 0)
+        return res
+
+    return await _call_index_async(
+        "recent_memories",
+        index,
+        _run,
+        days=days,
+        category=category,
+        limit=limit,
+        include_superseded=include_superseded,
+    )
 
 
 def _build_instructions(entries: dict[str, registry.IndexEntry]) -> str:

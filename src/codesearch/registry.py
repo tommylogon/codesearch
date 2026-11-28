@@ -31,6 +31,7 @@ class IndexEntry:
     path: Path
     description: str = ""
     source: str = "registry"
+    writable: bool = False
 
     @property
     def data_dir(self) -> Path:
@@ -70,19 +71,21 @@ def registry_path(override: Path | str | None = None) -> Path:
 
 
 def _coerce_entry(raw_id: str, raw_val: object, source: str) -> IndexEntry | None:
+    writable = False
     if isinstance(raw_val, str):
         raw_path = raw_val
         desc = ""
     elif isinstance(raw_val, dict):
         raw_path = str(raw_val.get("path") or raw_val.get("root") or "").strip()
         desc = str(raw_val.get("description") or "").strip()
+        writable = bool(raw_val.get("writable", False))
     else:
         return None
     if not raw_path:
         return None
     key = slugify(raw_id)
     resolved = Path(raw_path).expanduser().resolve()
-    return IndexEntry(id=key, path=resolved, description=desc, source=source)
+    return IndexEntry(id=key, path=resolved, description=desc, source=source, writable=writable)
 
 
 def _merge_mapping(target: dict[str, IndexEntry], data: object, source: str) -> None:
@@ -151,6 +154,7 @@ def save_file_registry(entries: dict[str, IndexEntry], reg_path: Path | str | No
             key: {
                 "path": str(entry.path),
                 **({"description": entry.description} if entry.description else {}),
+                **({"writable": True} if entry.writable else {}),
             }
             for key, entry in sorted(entries.items())
         }
@@ -262,11 +266,28 @@ def resolve_index(
     )
 
 
+def require_writable_index(
+    index: str | None,
+    *,
+    extra_specs: Iterable[str] | None = None,
+    reg_path: Path | str | None = None,
+) -> IndexEntry:
+    """Resolve an index and enforce that it is explicitly opted in as writable."""
+    entry = resolve_index(index, extra_specs=extra_specs, reg_path=reg_path)
+    if not entry.writable:
+        raise PermissionError(
+            f"Index {entry.id!r} ({entry.path}) is read-only. "
+            f"Register a dedicated writable memory vault with `codesearch registry add <path> --name <alias> --writable`."
+        )
+    return entry
+
+
 def upsert_entry(
     path: Path | str,
     *,
     name: str | None = None,
     description: str = "",
+    writable: bool | None = None,
     reg_path: Path | str | None = None,
 ) -> IndexEntry:
     """Add or update an index entry in the persistent JSON registry."""
@@ -284,7 +305,8 @@ def upsert_entry(
     else:
         key = _unique_key(resolved.name, entries)
         desc = description
-    entry = IndexEntry(id=key, path=resolved, description=desc, source="file")
+    eff_writable = (existing.writable if existing is not None else False) if writable is None else bool(writable)
+    entry = IndexEntry(id=key, path=resolved, description=desc, source="file", writable=eff_writable)
     entries[key] = entry
     save_file_registry(entries, reg_path)
     return entry
@@ -358,6 +380,7 @@ def index_summary(entries: dict[str, IndexEntry]) -> list[dict]:
             "id": entry.id,
             "path": str(entry.path),
             "ready": ready,
+            "writable": entry.writable,
             "db_mb": db_mb,
             "vecpacks": packs,
             "source": entry.source,

@@ -1,0 +1,93 @@
+{
+  "schema_version": 1,
+  "id": "task-24",
+  "kind": "task",
+  "number": 24,
+  "title": "Implement write_memory and supersede_memory MCP tools with atomic Markdown storage",
+  "status": "done",
+  "priority": "high",
+  "area": "memory",
+  "tags": [
+    "memory",
+    "mcp",
+    "markdown",
+    "basic-memory"
+  ],
+  "created": "2026-11-28",
+  "updated": "2026-11-28",
+  "horizon": "now",
+  "effort": "M",
+  "goal": "Local-first agentic memory inside codesearch",
+  "relations": {
+    "blocks": [
+      "task-23"
+    ],
+    "blocked_by": [
+      "task-21",
+      "task-22",
+      "task-25"
+    ],
+    "depends_on": [],
+    "related": [],
+    "parent": "epic-1",
+    "children": [],
+    "supersedes": [],
+    "superseded_by": [],
+    "invalidates": [],
+    "invalidated_by": []
+  },
+  "sections": {
+    "what": "Create src/codesearch/memory.py and expose write_memory and supersede_memory in mcp_server.py so agents can create, append, and supersede structured Obsidian-compatible Markdown memory notes inside a writable vault with instant single-file re-indexing.",
+    "why": "Gives agents a clean, schema-consistent write lifecycle with contradiction/superseding support so memories stay human-editable in Markdown while automatically staying synchronized with codesearch's SQLite graph.",
+    "how": "Create src/codesearch/memory.py handling deterministic Obsidian-compatible Markdown rendering, slugified filenames (e.g. decisions/2026-11-28-slug.md), safe YAML frontmatter updates preserving existing body on supersede, atomic os.replace writes, and strict vault-root path containment. Use actual note stem (or repo-relative stem) inside [[...]] wikilinks so links resolve cleanly in both Obsidian and codesearch. Wire write_memory and supersede_memory in mcp_server.py enforcing require_writable_index(), calling indexer.index_files(..., embed=True, embed_timeout=1.5), and invalidating _vector_caches for that index.",
+    "verify": "pytest tests/test_memory_mcp.py -k \"write or supersede\"",
+    "acceptance": [
+      {
+        "text": "write_memory(index, title, observations, relations, body, tags, folder, mode) writes or appends an Obsidian-compatible Markdown note using zero-dependency YAML frontmatter handling (title, status: active, tags, created, updated), '- [category]' observations, and '## Relations' wikilinks",
+        "done": true
+      },
+      {
+        "text": "supersede_memory(index, old_note, new_title, ...) creates the replacement note linking to the old note's unambiguous filename stem ('- supersedes [[old_stem]]') and atomically updates the old note's frontmatter to status: superseded and superseded_by: [[new_stem]]",
+        "done": true
+      },
+      {
+        "text": "Both tools enforce writable=True via require_writable_index and reject path traversal outside the vault root",
+        "done": true
+      },
+      {
+        "text": "Both tools invoke index_files() on the touched note(s) and clear mcp_server._vector_caches[cache_key] immediately so the next search_code sees updated nodes and vectors",
+        "done": true
+      },
+      {
+        "text": "MCP.md documents both tools with parameter schemas and JSON examples, and pytest covers create, append, supersede, wikilink resolution, cache invalidation, path-safety, and read-only rejection",
+        "done": true
+      }
+    ],
+    "files": [
+      "src/codesearch/memory.py",
+      "src/codesearch/mcp_server.py",
+      "MCP.md",
+      "tests/test_memory_mcp.py"
+    ],
+    "custom": {}
+  },
+  "links": {
+    "wiki": [],
+    "docs": [],
+    "commits": [],
+    "urls": []
+  },
+  "evidence": [
+    "pytest F:\\AI\\codesearch\\tests: 76 passed"
+  ],
+  "invalidation": null,
+  "extra": {},
+  "history": [
+    {
+      "from": "todo",
+      "to": "done",
+      "at": "2026-11-28T17:54:16Z",
+      "reason": "Implemented and verified"
+    }
+  ]
+}

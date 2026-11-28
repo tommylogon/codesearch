@@ -2,7 +2,7 @@
 
 Complete reference for connecting any Model Context Protocol (MCP) compatible AI agent, IDE, or client to `codesearch`.
 
-Includes universal configuration templates, parameter schemas, and full JSON request/response payloads for all 7 native tools.
+Includes universal configuration templates, parameter schemas, and full JSON request/response payloads for all native search, graph, indexing, and agentic memory tools.
 
 ---
 
@@ -61,7 +61,7 @@ python -m codesearch registry add /path/to/lore --name lore
 ## 2. Tool Reference with Request & Response Payloads
 
 ### `list_indexes`
-Lists all registered or discovered indexes (`id`, `path`, `ready`, `db_mb`, `vecpacks`) so callers know which `index` value to pass.
+Lists all registered or discovered indexes (`id`, `path`, `ready`, `writable`, `db_mb`, `vecpacks`) so callers know which `index` value to pass (and which vaults accept `write_memory` / `supersede_memory`).
 
 **Example Request:**
 ```json
@@ -80,12 +80,13 @@ Hybrid BM25 keyword search fused with 4-part semantic vectors via Reciprocal Ran
 - `index` *(string, required)*: Registered index alias (from `list_indexes`) or indexed repository directory path.
 - `query` *(string, required)*: Natural language concept or exact identifier.
 - `part` *(string, optional)*: Specific vector part (`"filename"`, `"function_name"`, `"function"`, `"comment"`).
-- `kind` *(string, optional)*: Filter by node kind (`"file"`, `"class"`, `"function"`, `"method"`, `"variable"`, `"comment"`, `"section"`, `"block"`, `"record"`, `"tag"`).
+- `kind` *(string, optional)*: Filter by node kind (`"file"`, `"class"`, `"function"`, `"method"`, `"variable"`, `"comment"`, `"section"`, `"observation"`, `"block"`, `"record"`, `"tag"`).
 - `language` *(string, optional)*: Filter by language (`"python"`, `"typescript"`, `"javascript"`, `"markdown"`, `"json"`, `"csv"`, `"html"`, `"text"`, `"pdf"`, `"image"`).
-- `path` *(string, optional)*: Repo-relative path prefix.
-- `match_all` *(boolean, optional, default: true)*: `true` for AND keyword logic, `false` for OR.
+- `path` *(string, optional)*: Repo-relative path prefix or glob (`engine/*.py`).
+- `not_path` *(string | string[], optional)*: Repo-relative path prefix(es) or globs to exclude (`tests/`, `*.test.ts`).
 - `strict` *(boolean, optional, default: false)*: Only return exact keyword hits; vectors only re-rank.
 - `limit` *(integer, optional, default: 8)*: Max results to return.
+- `offset` *(integer, optional, default: 0)*: Result offset for pagination (responses also include `total_matched`).
 - `after` / `before` *(string, optional)*: File modification time bounds (`YYYY-MM-DD`, ISO datetime, or Unix epoch).
 
 **Example Request:**
@@ -385,3 +386,68 @@ Returns trailing lines from the rotating diagnostic log (stage timings, embedder
 - `lines` *(integer, optional, default: 80)*: Number of trailing lines (1 to 500).
 - `index` *(string, optional)*: Target index alias/path when inspecting index-local logs (`cli`, `web`, `public_api`). Omit to read the active MCP server log.
 - `component` *(string, optional, default: `"mcp"`)*: `"mcp"`, `"cli"`, `"web"`, or `"public_api"`.
+
+
+---
+
+## Agentic Memory Tools (`writable` Vault Indexes)
+
+Register a dedicated writable Markdown vault (keeping code indexes read-only by default):
+
+```bash
+codesearch.bat registry add F:\AI\memory --name memory --writable --desc "Local Obsidian agent memory vault"
+```
+
+### `write_memory`
+Create, overwrite, or append an Obsidian-compatible Markdown note (`YAML frontmatter`, `- [category]` observations, `## Relations` typed wikilinks) and incrementally re-index the touched file.
+
+```json
+{
+  "index": "memory",
+  "title": "Auth Architecture",
+  "folder": "decisions",
+  "tags": ["auth", "jwt"],
+  "observations": [{"category": "decision", "text": "Use short-lived access tokens."}],
+  "relations": [{"type": "depends_on", "target": "2026-11-20-session-spec"}],
+  "mode": "create"
+}
+```
+
+### `supersede_memory`
+Create a replacement note with `- supersedes [[old_stem]]` and atomically update the old note's frontmatter to `status: superseded` and `superseded_by: [[new_stem]]`, re-indexing both files immediately.
+
+```json
+{
+  "index": "memory",
+  "old_note": "2026-11-28-auth-architecture",
+  "new_title": "OAuth2 Session Architecture",
+  "reason": "Simpler token revocation",
+  "observations": [{"category": "decision", "text": "Switch to opaque OAuth2 sessions."}]
+}
+```
+
+### `build_context`
+Bundle a target note, its structured observations, and 1..4 hops of incoming/outgoing typed wikilink relations (rolled up across all nodes in each file), excluding `status: superseded` notes by default.
+
+```json
+{
+  "index": "memory",
+  "target": "OAuth2 Session Architecture",
+  "depth": 2,
+  "compact": true,
+  "include_superseded": false
+}
+```
+
+### `recent_memories`
+Return recently updated active Markdown notes and matching observation bullets for cold-start session recall.
+
+```json
+{
+  "index": "memory",
+  "days": 7,
+  "category": "decision",
+  "limit": 20,
+  "include_superseded": false
+}
+```

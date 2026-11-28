@@ -159,6 +159,18 @@ def part_texts(node: sqlite3.Row) -> dict[str, str]:
                 out["function"] = base
         else:
             out["function"] = f"{sig}\n{doc.splitlines()[0] if doc else ''}".strip()
+    if kind == "observation":
+        rel_path = ""
+        try:
+            rel_path = str(node["rel_path"] or "").strip()
+        except (KeyError, IndexError, TypeError):
+            rel_path = ""
+        if not rel_path and "::" in qname:
+            rel_path = qname.split("::", 1)[0].strip()
+        prefix = f"{rel_path} > {sig}".strip() if rel_path else sig
+        if doc:
+            out["comment"] = f"{prefix} {doc}".strip()
+        return {k: v for k, v in out.items() if v and v.strip()}
     if kind == "section":
         local = qname.split("::", 1)[1] if "::" in qname else name
         breadcrumb = local.replace("::", " > ")
@@ -435,11 +447,11 @@ def image_query(query: str) -> np.ndarray:
         raise
 
 
-def preflight(endpoint: str | None = None, model: str | None = None) -> None:
+def preflight(endpoint: str | None = None, model: str | None = None, *, timeout: float = 300.0) -> None:
     endpoint = endpoint or config.EMBED_ENDPOINT
     model = model or config.EMBED_MODEL
     try:
-        r = requests.get(f"{endpoint.rstrip('/')}/models", timeout=300)
+        r = requests.get(f"{endpoint.rstrip('/')}/models", timeout=timeout)
         r.raise_for_status()
     except requests.RequestException as exc:
         raise RuntimeError(f"embedding endpoint {endpoint} unreachable: {exc}") from exc
@@ -470,6 +482,68 @@ def _path_tier(rel_path: str) -> int:
 
 def _default_progress(msg: str) -> None:
     print(msg, flush=True)
+
+
+def embed_file_ids(
+    conn: sqlite3.Connection,
+    file_ids: list[int],
+    *,
+    timeout: float = 1.5,
+) -> dict:
+    """Embed only pending node_parts belonging to `file_ids`, failing soft when offline."""
+    clean_ids = sorted({int(fid) for fid in file_ids if fid is not None})
+    if not clean_ids:
+        return {"embedded": 0, "cached": 0, "skipped": False}
+    placeholders = ",".join("?" * len(clean_ids))
+    rows = conn.execute(
+        f"SELECT n.id, n.kind, n.name, n.qualified_name, n.signature, n.docstring, n.source, f.rel_path "
+        f"FROM nodes n JOIN files f ON f.id = n.file_id "
+        f"WHERE n.file_id IN ({placeholders}) AND n.kind NOT IN ('record', 'tag')",
+        clean_ids,
+    ).fetchall()
+    pending: dict[tuple[str, int], str] = {}
+    part_rows: list[tuple] = []
+    for row in rows:
+        for part, text in part_texts(row).items():
+            h = text_hash(text)
+            part_rows.append((row["id"], part, h))
+            if (part, h) not in pending:
+                pending[(part, h)] = text
+    if part_rows:
+        conn.executemany("INSERT OR REPLACE INTO node_parts(node_id, part, hash) VALUES (?,?,?)", part_rows)
+        conn.commit()
+    if not pending:
+        return {"embedded": 0, "cached": 0, "skipped": False}
+    cached: set[tuple[str, int]] = set()
+    for part, h in pending:
+        row = conn.execute(
+            "SELECT 1 FROM vec_cache WHERE part = ? AND hash = ? AND model = ? LIMIT 1",
+            (part, h, config.EMBED_MODEL),
+        ).fetchone()
+        if row is not None:
+            cached.add((part, h))
+    todo = [(k, t) for k, t in pending.items() if k not in cached]
+    if not todo:
+        return {"embedded": 0, "cached": len(cached), "skipped": False}
+    try:
+        preflight(timeout=timeout)
+    except Exception as exc:
+        return {"embedded": 0, "cached": len(cached), "skipped": True, "embed_skipped": str(exc)}
+    try:
+        vecs = embed_texts([t for _, t in todo], timeout=(min(timeout, 2.0), max(timeout * 4.0, 10.0)))
+    except Exception as exc:
+        return {"embedded": 0, "cached": len(cached), "skipped": True, "embed_skipped": str(exc)}
+    conn.executemany(
+        "INSERT OR REPLACE INTO vec_cache(part, hash, model, dim, vec) VALUES (?,?,?,?,?)",
+        [
+            (k[0], k[1], config.EMBED_MODEL, int(vecs.shape[1]), vecs[j].tobytes())
+            for j, (k, _) in enumerate(todo)
+        ],
+    )
+    db.bump_vec_generation(conn)
+    db.set_meta(conn, "embed_model", config.EMBED_MODEL)
+    conn.commit()
+    return {"embedded": len(todo), "cached": len(cached), "skipped": False}
 
 
 def build(conn: sqlite3.Connection, progress=_default_progress, limit: int | None = None,

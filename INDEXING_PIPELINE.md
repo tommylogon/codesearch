@@ -43,10 +43,10 @@ $$\text{RRF Score} = \sum_{m \in \text{Matches}} \frac{\text{Weight}_m}{K + \tex
 | **`.ts`** | TypeScript | Acorn / Babel AST bridge via Node.js | `file`, `class`, `function`, `method`, `variable`, `comment` | `CALLS`, `REFERENCES`, `IMPORTS`, `INHERITS` | `filename`, `function_name`, `function`, `comment` |
 | **`.js`, `.mjs`, `.cjs`** | JavaScript | Acorn AST parser bridge | `file`, `class`, `function`, `method`, `variable`, `comment` | `CALLS`, `REFERENCES`, `IMPORTS`, `INHERITS` | `filename`, `function_name`, `function`, `comment` |
 | **`.html`** | HTML | HTML tag parser + script extractor | `section`, `block`, plus JS AST nodes for inline scripts | Inline scripts connect to parent HTML and global JS call graph | `comment`, `function_name`, `function` |
-| **`.md`** | Markdown | Structural markdown heading parser | `section` (one per heading with full prose), `block` (fenced code) | `LINKS_TO` (Obsidian `[[wikilinks]]`, section anchors, path links), `DEFINES` | `comment` (prose and meaning), `filename` |
+| **`.md`** | Markdown | Structural markdown heading + basic-memory parser | `section` (full prose + thin-parent subsection coalescing), `observation` (`- [category] text`), `block` (fenced code) | `LINKS_TO` (Obsidian `[[wikilinks]]`, typed relation bullets with `rel:<type>` in `edges.meta`, frontmatter `superseded_by`, anchors, path links), `DEFINES` | `comment` (breadcrumb + prose / observation), `function_name` (heading breadcrumb), `filename` |
 | **`.txt`** | Text | Paragraph block chunker | `section` (short files: 1 node; long files: ~20 line paragraph blocks) | None | `comment` |
-| **`.srt`, `.vtt`** | Subtitles | Subtitle block extractor | `section` with timestamps and dialogue lines | None | `comment` |
-| **`.json`, `.jsonl`** | JSON / JSON Lines | Recursive schema & key-path parser | `section`, `record` (one per JSONL row or top-level key) | `CONNECTS_TO` (record-to-record references like `way_id`, `area_from`) | `function_name` (keys), `comment` (values) |
+| **`.srt`, `.vtt`** | Subtitles | Cue-aware subtitle parser (`subtitle_parser.py`) | `section` dialogue windows with `HH:MM:SS -> HH:MM:SS` signatures and exact line ranges | `LINKS_TO` (prose refs if present) | `comment`, `function_name` |
+| **`.json`, `.jsonl`** | JSON / JSON Lines | Recursive schema & key-path parser | `section`, `record`, keyword-only `tag` | `CONNECTS_TO` (intra-file record refs and cross-file TaskWeave `task:*` relation edges) | `comment` (prose values), `function_name` (section paths) |
 | **`.csv`** | Tabular Data | CSV row & column schema parser | `section` (schema summary), `record` (row entries) | Column header linkages | `comment` (row data and values) |
 | **`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.bmp`** | Image | PIL dimension extractor + CUDA vision sidecar | `file` (with dimensions in docstring e.g. `1920x1080`) | None | Dual: `filename` (text space) + `image` (pixel vision space) |
 
@@ -66,10 +66,12 @@ $$\text{RRF Score} = \sum_{m \in \text{Matches}} \frac{\text{Weight}_m}{K + \tex
 - **Node.js Bridge:** Uses Acorn with strip-only TypeScript transforms so source line numbers are preserved with 100% precision.
 - **Modern Syntax:** Handles ES modules (`import`/`export`), CommonJS (`require`), arrow functions, object methods, and IIFEs.
 
-### Markdown (`.md`)
-- **Hierarchical Sections:** Each `# Heading` creates a `section` node whose docstring contains all prose under that heading until the next heading of equal or higher rank.
-- **Wikilinks & Anchors:** Automatically extracts `[[Note]]`, `[[Note#Section]]`, and `[[#Anchor]]`.
-- **Cross-Document Graph:** Resolves wikilinks to target documents or specific `# Heading` nodes, emitting real `LINKS_TO` relational edges.
+### Markdown (`.md`) & Local Agentic Memory Vaults
+- **Hierarchical Sections & Breadcrumbs:** Each `# Heading` creates a `section` node whose `comment` vector is prefixed with its full `rel_path > H1 > H2 > H3` breadcrumb. Thin/empty parent sections (< 60 words) automatically coalesce concise direct subsection summaries so parent headings embed cleanly.
+- **Structured Observations:** Basic-memory style bullets (`- [decision] ...`, `- [insight] ...`, `- [fact] ...`, `- [risk] ...`, `- [action] ...`) emit child `observation` nodes (`signature = "[category]"`, `docstring = text`) embedded as `rel_path > [category] text` in the `comment` space.
+- **YAML Frontmatter & Superseding Lifecycle:** Zero-dependency frontmatter parsing extracts `title`, `status`, `tags`, `updated`, and `superseded_by`. Notes with `status: superseded` stamp `markdown [superseded]` on their `file` node signature, allowing `build_context`, `recent_memories`, and `search_code` to filter or down-rank outdated notes automatically.
+- **Wikilinks & Typed Relations:** Extracts `[[Note]]`, `[[Note#Section]]`, `[[#Anchor]]`, and typed bullets like `- supersedes [[Old Note]]` or `- depends_on [[Spec]]` (`qualifier="wiki_rel"`, `edges.meta="rel:<type>"`). Targets resolve against filename stems, frontmatter `title:`, and H1 headings.
+- **Single-File Incremental Updates:** `indexer.index_files()` re-parses, updates FTS5 via `db.delete_file()`, resolves outgoing and matching incoming `LINKS_TO` edges, bumps `vec_generation`, and runs fail-soft targeted embedding (`embedder.embed_file_ids()`) in milliseconds without walking the full workspace.
 
 ### JSON & JSON Lines (`.json`, `.jsonl`)
 - **Row-Level Records:** Instead of turning a 50MB JSON file into one unsearchable text blob, `codesearch` indexes each JSONL row or object record as its own discrete node.

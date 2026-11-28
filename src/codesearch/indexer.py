@@ -231,18 +231,19 @@ def _insert_file(conn: sqlite3.Connection, f: dict, parsed: dict, progress=lambd
     next_id += 1
 
     doc = parsed.get("file_doc", "") or (_image_dims(f["path"]) if is_image else "")
+    file_sig = str(parsed.get("file_signature") or f["language"])
     conn.execute(
         "INSERT INTO nodes(id, file_id, kind, name, qualified_name, parent_id, signature, docstring, source,"
         " line_start, line_end) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-        (file_node, file_id, "file", posixpath.basename(rel), rel, None, f["language"], doc, "", 1, max(lines, 1)),
+        (file_node, file_id, "file", posixpath.basename(rel), rel, None, file_sig, doc, "", 1, max(lines, 1)),
     )
     file_row_obj = {"kind": "file", "name": posixpath.basename(rel), "qualified_name": rel,
-                    "signature": f["language"], "docstring": doc, "source": "", "rel_path": rel}
+                    "signature": file_sig, "docstring": doc, "source": "", "rel_path": rel}
     file_parts = [(file_node, part, embedder.text_hash(text))
                   for part, text in embedder.part_texts(file_row_obj).items()]
     if file_parts:
         conn.executemany("INSERT OR REPLACE INTO node_parts(node_id, part, hash) VALUES (?,?,?)", file_parts)
-    db.insert_fts(conn, [db.fts_row(file_node, posixpath.basename(rel), "", f["language"], doc, rel, "")])
+    db.insert_fts(conn, [db.fts_row(file_node, posixpath.basename(rel), "", file_sig, doc, rel, "")])
 
     nodes_raw = parsed["nodes"]
     qnames: list[str] = []
@@ -464,6 +465,23 @@ def resolve(conn: sqlite3.Connection, root: Path | None = None) -> dict:
     stem_to_files: dict[str, list[int]] = defaultdict(list)
     for rel, fid in file_by_rel.items():
         stem_to_files[posixpath.splitext(posixpath.basename(rel))[0].lower()].append(fid)
+    # Also map Markdown frontmatter `title:` and first H1 heading to file_id for [[Note Title]] resolution.
+    if any(r["kind"] == "LINKS_TO" and r["qualifier"] in ("wiki", "wiki_rel") for r in refs):
+        for r in conn.execute(
+            "SELECT n.file_id, n.docstring FROM nodes n JOIN files f ON f.id = n.file_id "
+            "WHERE n.kind = 'file' AND f.language = 'markdown' AND n.docstring != ''"
+        ):
+            fm_meta = md_parser.parse_frontmatter_meta(r["docstring"])
+            title_val = str(fm_meta.get("title") or "").strip().lower()
+            if title_val and r["file_id"] not in stem_to_files[title_val]:
+                stem_to_files[title_val].append(r["file_id"])
+        for r in conn.execute(
+            "SELECT n.file_id, n.name FROM nodes n JOIN files f ON f.id = n.file_id "
+            "WHERE n.kind = 'section' AND f.language = 'markdown' AND n.signature LIKE '# %'"
+        ):
+            h1_key = (r["name"] or "").strip().lower()
+            if h1_key and r["file_id"] not in stem_to_files[h1_key]:
+                stem_to_files[h1_key].append(r["file_id"])
 
     def resolve_py(source_rel: str, module: str, level: int, names: list[str]) -> list[int]:
         found: list[int] = []
@@ -599,23 +617,27 @@ def resolve(conn: sqlite3.Connection, root: Path | None = None) -> dict:
                 emit(src, c[0], "INHERITS")
         elif kind == "LINKS_TO":
             src_rel = rel_by_file[src_file]
-            if r["qualifier"] == "wiki":
+            if r["qualifier"] in ("wiki", "wiki_rel"):
                 name = r["target"].strip()
                 stem = posixpath.basename(name).lower()
                 hits = stem_to_files.get(stem, [])
+                if not hits:
+                    hits = stem_to_files.get(name.lower(), [])
                 if "/" in name:
                     narrowed = [h for h in hits if posixpath.splitext(rel_by_file[h])[0].lower().endswith(name.lower())]
                     hits = narrowed or hits
+                edge_meta = r["meta"] if r["qualifier"] == "wiki_rel" else ""
                 for h in hits[:config.MAX_AMBIGUOUS_TARGETS]:
-                    emit(src, file_node[h], "LINKS_TO")
+                    emit(src, file_node[h], "LINKS_TO", edge_meta)
 
-                # Also link directly to matching markdown section headings
-                target_sec = (r["meta"] or name).strip().lower()
-                sec_hits = section_by_name.get(target_sec, [])
-                if not sec_hits and not hits:
-                    sec_hits = [sid for sname, sids in section_by_name.items() if target_sec in sname for sid in sids]
-                for sid in sec_hits[:config.MAX_AMBIGUOUS_TARGETS]:
-                    emit(src, sid, "LINKS_TO")
+                # Also link directly to matching markdown section headings (only for standard untyped wiki links)
+                if r["qualifier"] == "wiki":
+                    target_sec = (r["meta"] or name).strip().lower()
+                    sec_hits = section_by_name.get(target_sec, [])
+                    if not sec_hits and not hits:
+                        sec_hits = [sid for sname, sids in section_by_name.items() if target_sec in sname for sid in sids]
+                    for sid in sec_hits[:config.MAX_AMBIGUOUS_TARGETS]:
+                        emit(src, sid, "LINKS_TO")
             elif r["qualifier"] == "section":
                 target_sec = re.sub(r"\s+", " ", r["target"]).strip().lower()
                 if len(target_sec) >= 2:
@@ -783,3 +805,225 @@ def index(conn: sqlite3.Connection, root: Path | None = None, force: bool = Fals
     return {"files": len(files), "changed": len(changed), "unchanged": unchanged,
             "removed": len(removed), "skipped": skipped, "problems": problems,
             "edges": counts, "seconds": round(time.time() - t0, 2)}
+
+
+def _resolve_links_for_files(
+    conn: sqlite3.Connection,
+    touched_file_ids: list[int],
+    *,
+    root: Path | None = None,
+) -> dict[str, int]:
+    """Incrementally resolve outgoing and incoming LINKS_TO refs touching `touched_file_ids`."""
+    if not touched_file_ids:
+        return {}
+    touched_set = set(touched_file_ids)
+    file_rows = conn.execute("SELECT id, rel_path, language FROM files").fetchall()
+    file_by_rel = {r["rel_path"]: r["id"] for r in file_rows}
+    rel_by_file = {r["id"]: r["rel_path"] for r in file_rows}
+    file_node = {
+        r["file_id"]: r["id"]
+        for r in conn.execute("SELECT id, file_id FROM nodes WHERE kind = 'file'")
+    }
+    stem_to_files: dict[str, list[int]] = defaultdict(list)
+    touched_keys: set[str] = set()
+    for rel, fid in file_by_rel.items():
+        st = posixpath.splitext(posixpath.basename(rel))[0].lower()
+        stem_to_files[st].append(fid)
+        if fid in touched_set:
+            touched_keys.add(st)
+            touched_keys.add(posixpath.splitext(rel)[0].lower())
+    for r in conn.execute(
+        "SELECT n.file_id, n.docstring FROM nodes n JOIN files f ON f.id = n.file_id "
+        "WHERE n.kind = 'file' AND f.language = 'markdown' AND n.docstring != ''"
+    ):
+        fm_meta = md_parser.parse_frontmatter_meta(r["docstring"])
+        title_val = str(fm_meta.get("title") or "").strip().lower()
+        if title_val:
+            if r["file_id"] not in stem_to_files[title_val]:
+                stem_to_files[title_val].append(r["file_id"])
+            if r["file_id"] in touched_set:
+                touched_keys.add(title_val)
+    for r in conn.execute(
+        "SELECT n.file_id, n.name FROM nodes n JOIN files f ON f.id = n.file_id "
+        "WHERE n.kind = 'section' AND f.language = 'markdown' AND n.signature LIKE '# %'"
+    ):
+        h1_key = (r["name"] or "").strip().lower()
+        if h1_key:
+            if r["file_id"] not in stem_to_files[h1_key]:
+                stem_to_files[h1_key].append(r["file_id"])
+            if r["file_id"] in touched_set:
+                touched_keys.add(h1_key)
+
+    placeholders = ",".join("?" * len(touched_file_ids))
+    # Remove stale outgoing LINKS_TO edges from touched files (new nodes have none yet, but safe if re-called).
+    conn.execute(
+        f"DELETE FROM edges WHERE kind = 'LINKS_TO' AND source_id IN "
+        f"(SELECT id FROM nodes WHERE file_id IN ({placeholders}))",
+        touched_file_ids,
+    )
+
+    # Fetch outgoing LINKS_TO refs from touched files AND incoming wiki/path refs matching touched stems/titles.
+    out_refs = conn.execute(
+        f"SELECT r.source_id, r.kind, r.target, r.qualifier, r.meta, n.file_id AS src_file "
+        f"FROM refs r JOIN nodes n ON n.id = r.source_id "
+        f"WHERE r.kind = 'LINKS_TO' AND n.file_id IN ({placeholders})",
+        touched_file_ids,
+    ).fetchall()
+
+    in_refs: list = []
+    if touched_keys:
+        all_wiki_refs = conn.execute(
+            "SELECT r.source_id, r.kind, r.target, r.qualifier, r.meta, n.file_id AS src_file "
+            "FROM refs r JOIN nodes n ON n.id = r.source_id "
+            "WHERE r.kind = 'LINKS_TO' AND r.qualifier IN ('wiki', 'wiki_rel')"
+        ).fetchall()
+        for r in all_wiki_refs:
+            if r["src_file"] in touched_set:
+                continue
+            tgt_low = (r["target"] or "").strip().lower()
+            tgt_stem = posixpath.basename(tgt_low)
+            if tgt_low in touched_keys or tgt_stem in touched_keys:
+                in_refs.append(r)
+
+    edges_out: list[tuple] = []
+    for r in list(out_refs) + in_refs:
+        src = int(r["source_id"])
+        src_file = int(r["src_file"])
+        qual = r["qualifier"] or ""
+        if qual in ("wiki", "wiki_rel"):
+            name = (r["target"] or "").strip()
+            stem = posixpath.basename(name).lower()
+            hits = stem_to_files.get(stem, []) or stem_to_files.get(name.lower(), [])
+            if "/" in name:
+                narrowed = [h for h in hits if posixpath.splitext(rel_by_file[h])[0].lower().endswith(name.lower())]
+                hits = narrowed or hits
+            edge_meta = r["meta"] if qual == "wiki_rel" else ""
+            for h in hits[:config.MAX_AMBIGUOUS_TARGETS]:
+                dst = file_node.get(h)
+                if dst and dst != src:
+                    edges_out.append((src, dst, "LINKS_TO", edge_meta))
+        elif qual == "path":
+            raw_t = (r["target"] or "").strip()
+            src_rel = rel_by_file.get(src_file, "")
+            t = file_by_rel.get(raw_t.lstrip("./"))
+            if t is None and src_rel:
+                sibling = posixpath.normpath(posixpath.join(posixpath.dirname(src_rel), raw_t))
+                t = file_by_rel.get(sibling)
+            if t is not None and t in file_node and file_node[t] != src:
+                edges_out.append((src, file_node[t], "LINKS_TO", ""))
+
+    if edges_out:
+        conn.executemany(
+            "INSERT OR IGNORE INTO edges(source_id, target_id, kind, meta) VALUES (?,?,?,?)",
+            edges_out,
+        )
+    return {"LINKS_TO": len(edges_out)}
+
+
+def index_files(
+    root: Path | str,
+    rel_paths: list[str],
+    db_path: Path | str | None = None,
+    *,
+    conn: sqlite3.Connection | None = None,
+    embed: bool = False,
+    embed_timeout: float = 1.5,
+) -> dict:
+    """Incrementally re-index (or remove) specific repo-relative files without walking the full workspace."""
+    t0 = time.perf_counter()
+    root_path = Path(root).expanduser().resolve()
+    owns_conn = conn is None
+    if conn is None:
+        target_db = Path(db_path) if db_path is not None else (root_path / ".codesearch" / "codesearch.db")
+        conn = db.connect(target_db)
+    try:
+        normalized: list[str] = []
+        seen: set[str] = set()
+        for raw in rel_paths:
+            clean = str(raw).replace("\\", "/").strip().lstrip("/")
+            while clean.startswith("./"):
+                clean = clean[2:]
+            if clean and clean not in seen:
+                seen.add(clean)
+                normalized.append(clean)
+
+        updated_files: list[dict] = []
+        removed: list[str] = []
+        problems: list[str] = []
+
+        for rel in normalized:
+            fp = (root_path / rel).resolve()
+            if root_path not in fp.parents:
+                problems.append(f"{rel}: path outside repository root")
+                continue
+            existing_row = conn.execute("SELECT id FROM files WHERE rel_path = ?", (rel,)).fetchone()
+            if not fp.is_file():
+                if existing_row is not None:
+                    db.delete_file(conn, int(existing_row["id"]))
+                    removed.append(rel)
+                continue
+            ext = fp.suffix.lower()
+            lang = config.LANGUAGES.get(ext) or config.IMAGE_LANGUAGES.get(ext)
+            if lang is None:
+                problems.append(f"{rel}: unsupported extension {ext!r}")
+                continue
+            st = fp.stat()
+            if lang in ("image", "pdf"):
+                raw_bytes = fp.read_bytes()
+                f_rec = {"path": fp, "rel": rel, "language": lang, "mtime": st.st_mtime,
+                         "text": "", "hash": _hash_bytes(raw_bytes)}
+            else:
+                text = _read(fp)
+                if text is None:
+                    problems.append(f"{rel}: unreadable or binary file")
+                    continue
+                f_rec = {"path": fp, "rel": rel, "language": lang, "mtime": st.st_mtime,
+                         "text": text, "hash": _hash(text)}
+            updated_files.append(f_rec)
+
+        touched_file_ids: list[int] = []
+        total_nodes = 0
+        if updated_files:
+            parsed_map, parse_problems = _parse_files(updated_files)
+            problems.extend(parse_problems)
+            for f_rec in updated_files:
+                prev = conn.execute("SELECT id FROM files WHERE rel_path = ?", (f_rec["rel"],)).fetchone()
+                if prev is not None:
+                    db.delete_file(conn, int(prev["id"]))
+                p_res = parsed_map.pop(f_rec["rel"])
+                fid = _insert_file(conn, f_rec, p_res)
+                touched_file_ids.append(fid)
+                total_nodes += len(p_res.get("nodes") or ()) + 1
+
+        edge_counts: dict[str, int] = {}
+        if touched_file_ids:
+            all_md_or_text = all(f["language"] in ("markdown", "text") for f in updated_files)
+            if all_md_or_text:
+                edge_counts = _resolve_links_for_files(conn, touched_file_ids, root=root_path)
+            else:
+                edge_counts = resolve(conn, root=root_path)
+
+        if touched_file_ids or removed:
+            db.bump_vec_generation(conn)
+        db.set_meta(conn, "indexed_at", time.strftime("%Y-%m-%dT%H:%M:%S"))
+        conn.commit()
+
+        embed_info: dict = {}
+        if embed and touched_file_ids:
+            embed_info = embedder.embed_file_ids(conn, touched_file_ids, timeout=embed_timeout)
+
+        out: dict = {
+            "updated": [f["rel"] for f in updated_files],
+            "removed": removed,
+            "file_ids": touched_file_ids,
+            "nodes": total_nodes,
+            "edges": edge_counts,
+            "problems": problems,
+            "ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        }
+        if embed_info:
+            out["embed"] = embed_info
+        return out
+    finally:
+        if owns_conn:
+            conn.close()

@@ -1,0 +1,96 @@
+{
+  "schema_version": 1,
+  "id": "epic-1",
+  "kind": "epic",
+  "number": 1,
+  "title": "Basic-Memory Style Local Agentic Memory Layer for codesearch",
+  "status": "done",
+  "priority": "high",
+  "area": "memory",
+  "tags": [
+    "memory",
+    "mcp",
+    "markdown",
+    "knowledge-graph",
+    "basic-memory"
+  ],
+  "created": "2026-11-28",
+  "updated": "2026-11-28",
+  "horizon": "now",
+  "effort": "L",
+  "goal": "Local-first agentic memory inside codesearch",
+  "relations": {
+    "blocks": [],
+    "blocked_by": [],
+    "depends_on": [],
+    "related": [],
+    "parent": null,
+    "children": [
+      "task-21",
+      "task-22",
+      "task-23",
+      "task-24",
+      "task-25"
+    ],
+    "supersedes": [],
+    "superseded_by": [],
+    "invalidates": [],
+    "invalidated_by": []
+  },
+  "sections": {
+    "what": "Add a local-first, zero-subscription, Obsidian-compatible agentic memory layer on top of codesearch's existing SQLite graph, FTS5 BM25, 4-space vector RRF, and reranker engine, incorporating basic-memory's structured observations, typed wikilink relations, superseding lifecycle, and graph context bundling.",
+    "why": "codesearch already outperforms off-the-shelf local memory MCP servers on hybrid search and structural graphing, but lacks write-side episodic memory tools, contradiction/superseding lifecycle tracking, and single-call graph context assembly. Building this missing 10% inside codesearch avoids maintaining a separate weaker database.",
+    "how": "Keep Markdown files as the human-readable, Git-friendly, Obsidian-compatible source of truth inside a dedicated writable vault index (e.g. F:/AI/memory). Extend md_parser for - [category] observations, normalized frontmatter status (stored in file node signature e.g. 'markdown [superseded]'), and typed ## Relations wikilinks (qualifier='wiki_rel', meta='rel:<type>' preserved into edges.meta). Add single-file index_files() using db.delete_file() + short-timeout preflight, and expose write_memory, supersede_memory, build_context (rolling up edges across file_id nodes), and recent_memories over FastMCP.",
+    "verify": "C:\\ProgramData\\miniconda3\\python.exe -m pytest F:\\AI\\codesearch\\tests -q",
+    "acceptance": [
+      {
+        "text": "Dedicated writable memory vault index can be registered without allowing writes to code indexes",
+        "done": true
+      },
+      {
+        "text": "Markdown parser extracts basic-memory style tagged observations, frontmatter status, and typed wikilink relations",
+        "done": true
+      },
+      {
+        "text": "write_memory and supersede_memory write Obsidian-compatible Markdown files and re-index touched files in milliseconds",
+        "done": true
+      },
+      {
+        "text": "build_context and recent_memories return active graph-connected context while filtering superseded notes by default",
+        "done": true
+      },
+      {
+        "text": "All new parser, indexer, and MCP memory behaviors are covered by automated pytest tests",
+        "done": true
+      }
+    ],
+    "files": [
+      "src/codesearch/registry.py",
+      "src/codesearch/parsers/md_parser.py",
+      "src/codesearch/indexer.py",
+      "src/codesearch/memory.py",
+      "src/codesearch/mcp_server.py",
+      "MCP.md"
+    ],
+    "custom": {}
+  },
+  "links": {
+    "wiki": [],
+    "docs": [],
+    "commits": [],
+    "urls": []
+  },
+  "evidence": [
+    "pytest F:\\AI\\codesearch\\tests: 76 passed"
+  ],
+  "invalidation": null,
+  "extra": {},
+  "history": [
+    {
+      "from": "todo",
+      "to": "done",
+      "at": "2026-11-28T17:54:16Z",
+      "reason": "Implemented and verified"
+    }
+  ]
+}

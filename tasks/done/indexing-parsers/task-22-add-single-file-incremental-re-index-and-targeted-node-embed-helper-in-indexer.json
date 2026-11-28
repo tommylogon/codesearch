@@ -1,0 +1,90 @@
+{
+  "schema_version": 1,
+  "id": "task-22",
+  "kind": "task",
+  "number": 22,
+  "title": "Add single-file incremental re-index and targeted node embed helper in indexer",
+  "status": "done",
+  "priority": "high",
+  "area": "indexing-parsers",
+  "tags": [
+    "memory",
+    "indexer",
+    "performance",
+    "sqlite",
+    "embeddings"
+  ],
+  "created": "2026-11-28",
+  "updated": "2026-11-28",
+  "horizon": "now",
+  "effort": "M",
+  "goal": "Local-first agentic memory inside codesearch",
+  "relations": {
+    "blocks": [
+      "task-24"
+    ],
+    "blocked_by": [],
+    "depends_on": [],
+    "related": [],
+    "parent": "epic-1",
+    "children": [],
+    "supersedes": [],
+    "superseded_by": [],
+    "invalidates": [],
+    "invalidated_by": []
+  },
+  "sections": {
+    "what": "Add a fast index_files() helper in indexer.py that incrementally re-parses, updates FTS5/graph edges, and optionally embeds only 1-2 modified Markdown files in milliseconds instead of running a full workspace scan.",
+    "why": "When an agent calls write_memory or supersede_memory, the new note must be searchable immediately in the next tool call without triggering a slow directory walk or timing out over MCP.",
+    "how": "Extract per-file parse/insert/FTS-update/edge-resolution steps in indexer.py into index_files(conn, root, rel_paths, *, embed=False, embed_timeout=1.5). Always use db.delete_file(conn, file_id) for removed/updated files (since SQLite FTS5 virtual table nodes_fts does not support ON DELETE CASCADE), call db.bump_vec_generation(conn), and resolve outgoing + matching incoming LINKS_TO refs cleanly without walking the full workspace directory. Add timeout parameter to embedder.preflight(timeout=...) so offline/slow endpoints fail soft within ~1.5s, and restrict targeted embedding to pending node_parts for the touched file_ids. MCP write tools must also clear mcp_server._vector_caches for the touched index.",
+    "verify": "pytest tests/test_indexer_incremental.py",
+    "acceptance": [
+      {
+        "text": "index_files(root, rel_paths, db_path, embed=False) re-parses and updates only the specified files in SQLite without walking the entire repository directory, using db.delete_file(conn, file_id) to clean up files, nodes, edges, and nodes_fts virtual table rows",
+        "done": true
+      },
+      {
+        "text": "index_files() calls db.bump_vec_generation(conn) after mutating node_parts/vec_cache so cached vector indexes invalidate cleanly",
+        "done": true
+      },
+      {
+        "text": "embedder.preflight() accepts a configurable timeout parameter (default 300s for CLI, passed as timeout=1.5s from index_files), failing soft with embed_skipped when offline instead of blocking for 5 minutes",
+        "done": true
+      },
+      {
+        "text": "Edge resolution stays under 150 ms for 1-2 touched notes in a 500-file vault (scoped LINKS_TO resolution for touched refs plus unresolved refs matching touched stems/titles, or fast full resolve on small vaults)",
+        "done": true
+      },
+      {
+        "text": "Unit tests verify single-file add, update, delete (including nodes_fts cleanup), cross-file wikilink edge re-resolution, vec_generation bump, and sub-2s offline embed fail-soft",
+        "done": true
+      }
+    ],
+    "files": [
+      "src/codesearch/indexer.py",
+      "src/codesearch/embedder.py",
+      "src/codesearch/db.py",
+      "tests/test_indexer_incremental.py"
+    ],
+    "custom": {}
+  },
+  "links": {
+    "wiki": [],
+    "docs": [],
+    "commits": [],
+    "urls": []
+  },
+  "evidence": [
+    "pytest F:\\AI\\codesearch\\tests: 76 passed"
+  ],
+  "invalidation": null,
+  "extra": {},
+  "history": [
+    {
+      "from": "todo",
+      "to": "done",
+      "at": "2026-11-28T17:54:16Z",
+      "reason": "Implemented and verified"
+    }
+  ]
+}

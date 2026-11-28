@@ -1,0 +1,92 @@
+{
+  "schema_version": 1,
+  "id": "task-23",
+  "kind": "task",
+  "number": 23,
+  "title": "Implement build_context graph traversal and recent_memories MCP tools with superseded filtering",
+  "status": "done",
+  "priority": "medium",
+  "area": "memory",
+  "tags": [
+    "memory",
+    "mcp",
+    "knowledge-graph",
+    "basic-memory",
+    "search-engine"
+  ],
+  "created": "2026-11-28",
+  "updated": "2026-11-28",
+  "horizon": "next",
+  "effort": "M",
+  "goal": "Local-first agentic memory inside codesearch",
+  "relations": {
+    "blocks": [],
+    "blocked_by": [
+      "task-24",
+      "task-25"
+    ],
+    "depends_on": [],
+    "related": [],
+    "parent": "epic-1",
+    "children": [],
+    "supersedes": [],
+    "superseded_by": [],
+    "invalidates": [],
+    "invalidated_by": []
+  },
+  "sections": {
+    "what": "Add basic-memory inspired build_context (multi-hop graph context bundling with compact mode and superseded-note filtering) and recent_memories (time-windowed cold-start recall) MCP tools to codesearch.",
+    "why": "Replaces multi-turn search_code plus get_code chains with a single token-efficient graph context call, prevents outdated superseded decisions from polluting agent context, and solves the cold-start 'what were we doing recently?' problem.",
+    "how": "Implement build_context() in memory.py using BFS over file-level rolled-up LINKS_TO edges (since md_parser emits outgoing LINKS_TO from section nodes while wiki targets land on file nodes, aggregate outgoing edges from all nodes in file_id and incoming edges to any node in file_id). Cap depth 1..4 with a visited set. Identify superseded files via file node signature (`markdown [superseded]`) or frontmatter status in docstring, skipping them unless include_superseded=True. Support compact=True (frontmatter metadata, observation nodes, relation triples only) vs full mode (sections within char budget). Implement recent_memories() querying files ordered by mtime DESC filtered by days, optional observation category, and include_superseded. Also add optional exclude_superseded / down-weighting support in search.py. Expose both in mcp_server.py and document in MCP.md.",
+    "verify": "pytest tests/test_memory_mcp.py -k \"context or recent\"",
+    "acceptance": [
+      {
+        "text": "build_context(index, target, depth=2, compact=False, include_superseded=False) resolves a note by path, filename stem, or title, performs file-level BFS over 1 to depth hops by rolling up incoming/outgoing LINKS_TO edges across all nodes belonging to each file_id, and returns the target note, its observations, and linked context",
+        "done": true
+      },
+      {
+        "text": "When include_superseded=False (default), notes whose file node signature is 'markdown [superseded]' are excluded from traversed context (and search_code can optionally honor the same filter)",
+        "done": true
+      },
+      {
+        "text": "When compact=True, build_context omits full prose bodies and returns only frontmatter metadata, tagged observations, and typed relation edges to conserve context window tokens",
+        "done": true
+      },
+      {
+        "text": "recent_memories(index, days=7, category=None, limit=20, include_superseded=False) returns the most recently updated active notes and matching observation bullets for fast session cold-start recall",
+        "done": true
+      },
+      {
+        "text": "MCP.md documents both tools and pytest verifies multi-hop file-level edge rollup (including ## Relations section-sourced edges), cycle safety, superseded exclusion, compact mode, and recency filtering",
+        "done": true
+      }
+    ],
+    "files": [
+      "src/codesearch/memory.py",
+      "src/codesearch/mcp_server.py",
+      "src/codesearch/search.py",
+      "MCP.md",
+      "tests/test_memory_mcp.py"
+    ],
+    "custom": {}
+  },
+  "links": {
+    "wiki": [],
+    "docs": [],
+    "commits": [],
+    "urls": []
+  },
+  "evidence": [
+    "pytest F:\\AI\\codesearch\\tests: 76 passed"
+  ],
+  "invalidation": null,
+  "extra": {},
+  "history": [
+    {
+      "from": "todo",
+      "to": "done",
+      "at": "2026-11-28T17:54:16Z",
+      "reason": "Implemented and verified"
+    }
+  ]
+}

@@ -22,8 +22,9 @@
 
 ### Scope & Honest Boundaries
 
-- **What it is:** A single-file local structural graph and hybrid retrieval engine (plus an optional local embedder sidecar via LM Studio, Ollama, or standalone `llama-server`).
-- **What it is not:** A full agent memory consolidation system or a distributed GraphRAG cluster. Cross-document prose links rely on explicit structure (PDF bookmarks/TOC entries, headings, anchors, and `[[wikilinks]]`) rather than free-form NLP inference over arbitrary sentences.
+- **What it is:** A single-file local structural graph, hybrid retrieval engine, and optional Obsidian-compatible local agentic memory vault (plus an optional local embedder sidecar via LM Studio, Ollama, or standalone `llama-server`).
+- **What it is not:** A cloud-hosted vector service or a distributed GraphRAG cluster. Cross-document prose links rely on explicit structure (PDF bookmarks/TOC entries, headings, anchors, TaskWeave JSON relations, and Obsidian `[[wikilinks]]` / typed relation bullets) rather than free-form NLP inference over arbitrary sentences.
+- **Read-only by default:** Source code and lore indexes are strictly read-only. Agent write tools (`write_memory`, `supersede_memory`) only operate on indexes explicitly opted in with `codesearch registry add <path> --name <alias> --writable`.
 
 ---
 
@@ -39,11 +40,11 @@
 | | `.ts` | TypeScript AST via Acorn/Node.js strip-only transform (preserves exact source line numbers). |
 | | `.js`, `.mjs`, `.cjs` | JavaScript AST (ES modules, CommonJS, arrow functions, object methods, references). |
 | | `.html` | HTML element tree plus embedded `<script>` AST extraction wired into the JS call graph. |
-| **Documents & Prose** | `.md` | Hierarchical `# Headings`, fenced code `block`s, anchors, and Obsidian-style `[[wikilinks]]` (`LINKS_TO` edges). |
+| **Documents & Prose** | `.md` | Hierarchical `# Headings` (with breadcrumb embeddings and thin-parent subsection coalescing), fenced code `block`s, YAML frontmatter status, `- [category]` `observation` nodes, and Obsidian-style `[[wikilinks]]` + typed relation bullets (`LINKS_TO` edges with `edges.meta`). |
 | | `.pdf` | Hierarchical outline bookmarks, TOC cross-reference `LINKS_TO` edges, typographic heading detection, per-page leaf sections, and bounded page reading (capped per call). |
 | | `.txt` | Heading/numbered-section structure when present, or bounded paragraph blocks without slicing sentences. |
-| | `.srt`, `.vtt` | Timestamped subtitle cues and dialogue segments. |
-| **Data & Tables** | `.json`, `.jsonl` | Recursive key paths (`record` shape, keyword-only `tag` scalars, prose `section` + sentence nodes) and relational `CONNECTS_TO` links. |
+| | `.srt`, `.vtt` | Cue-aware subtitle parser stripping cue numbers and arrows, preserving `<v Speaker>` tags, grouping dialogue windows, and storing `HH:MM:SS -> HH:MM:SS` timestamp signatures. |
+| **Data & Tables** | `.json`, `.jsonl` | Recursive key paths (`record` shape, keyword-only `tag` scalars, prose `section` + sentence nodes), TaskWeave cross-file `CONNECTS_TO` relation edges with terminal-task down-ranking, and relational `CONNECTS_TO` links. |
 | | `.csv` | Column header schema summary and row-level records. |
 | **Images & Media** | `.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.bmp` | Dual-space indexing: dimensions + path/filename text vector plus pixel embeddings via local vision sidecar. |
 

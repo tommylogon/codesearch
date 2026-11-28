@@ -34,7 +34,8 @@ COMMANDS = {
 KIND_ALIASES = {"func": "function", "fn": "function", "var": "variable", "doc": "section",
                  "file": "file", "method": "method", "class": "class", "comment": "comment",
                  "section": "section", "block": "block", "function": "function", "variable": "variable",
-                 "element": "element", "record": "record", "tag": "tag"}
+                 "element": "element", "record": "record", "tag": "tag",
+                 "observation": "observation", "obs": "observation"}
 
 
 def _print_hit(i: int, h: dict, full: bool, preview_lines: int) -> None:
@@ -232,8 +233,9 @@ def cmd_registry(args) -> int:
                           "indexes": registry.index_summary(entries)}, indent=2))
         return 0
     if action == "add":
-        entry = registry.upsert_entry(args.path, name=args.name, description=args.desc or "")
-        print(json.dumps({"id": entry.id, "path": str(entry.path), "ready": entry.is_ready}, indent=2))
+        writable_arg = True if getattr(args, "writable", False) else (False if getattr(args, "read_only", False) else None)
+        entry = registry.upsert_entry(args.path, name=args.name, description=args.desc or "", writable=writable_arg)
+        print(json.dumps({"id": entry.id, "path": str(entry.path), "ready": entry.is_ready, "writable": entry.writable}, indent=2))
         return 0
     if action == "remove":
         removed = registry.remove_entry(args.name)
@@ -352,6 +354,8 @@ def main(argv: list[str] | None = None) -> int:
     rg_add.add_argument("path", help="repository root directory")
     rg_add.add_argument("--name", help="index alias (default: slugified folder name)")
     rg_add.add_argument("--desc", help="short description for MCP callers")
+    rg_add.add_argument("--writable", action="store_true", help="allow agent memory writes (e.g. write_memory) to this vault")
+    rg_add.add_argument("--read-only", action="store_true", help="explicitly mark an existing index as read-only")
     rg_rm = rg_sub.add_parser("remove", help="remove a registered index by alias or path")
     rg_rm.add_argument("name", help="index alias or directory path")
     rg_sc = rg_sub.add_parser("scan", help="discover .codesearch/codesearch.db folders and register them")

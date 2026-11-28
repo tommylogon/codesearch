@@ -1,0 +1,94 @@
+{
+  "schema_version": 1,
+  "id": "task-25",
+  "kind": "task",
+  "number": 25,
+  "title": "Parse basic-memory observations, frontmatter status, and typed wikilink relations in md_parser",
+  "status": "done",
+  "priority": "high",
+  "area": "indexing-parsers",
+  "tags": [
+    "memory",
+    "parsers",
+    "markdown",
+    "knowledge-graph",
+    "basic-memory"
+  ],
+  "created": "2026-11-28",
+  "updated": "2026-11-28",
+  "horizon": "now",
+  "effort": "M",
+  "goal": "Local-first agentic memory inside codesearch",
+  "relations": {
+    "blocks": [
+      "task-24",
+      "task-23"
+    ],
+    "blocked_by": [],
+    "depends_on": [],
+    "related": [],
+    "parent": "epic-1",
+    "children": [],
+    "supersedes": [],
+    "superseded_by": [],
+    "invalidates": [],
+    "invalidated_by": []
+  },
+  "sections": {
+    "what": "Extend md_parser.py and doc_structure.py to extract basic-memory style tagged observations (- [decision], - [insight], etc.), structured YAML frontmatter metadata (status, superseded_by, tags, updated), and typed relation wikilinks (- supersedes [[Note]], - depends_on [[Note]]) into codesearch's SQLite graph.",
+    "why": "Granular observation nodes let agents retrieve individual decisions or insights via search_code(kind='observation') instead of pulling full notes, and typed relation edges plus frontmatter status enable graph-based superseding and context traversal.",
+    "how": "In md_parser.py, emit kind='observation' child nodes for `- [category] text` bullets (signature='[category]', docstring=text), parse YAML frontmatter with a zero-dependency line parser (with yaml.safe_load fallback if installed) and expose status/title/tags/superseded_by on parsed metadata so indexer.py stamps file node signature (`markdown [superseded]`) when non-active. For typed relation lines (`- relation [[Target]]`), emit LINKS_TO ref with qualifier='wiki_rel' and meta='rel:<type>' (avoiding collision with wiki #anchor in r['meta'] and avoiding duplicate untyped wiki ref). Update indexer.resolve() to preserve edges.meta for wiki_rel refs and also index Markdown frontmatter title / H1 headings into title_to_files for wikilink resolution. Add explicit kind=='observation' handling in embedder.part_texts(), cli.KIND_ALIASES, and mcp_server docs.",
+    "verify": "pytest tests/test_codesearch_parsers.py -k markdown",
+    "acceptance": [
+      {
+        "text": "md_parser emits child nodes with kind='observation' for '- [category] text' bullets (storing '[category]' in signature and text in docstring), and embedder.part_texts() explicitly embeds observations as 'rel_path > [category] text' in the comment space",
+        "done": true
+      },
+      {
+        "text": "'observation' is registered in cli.py KIND_ALIASES and mcp_server.py _SEARCH_CODE_PARAM_DOCS",
+        "done": true
+      },
+      {
+        "text": "Zero-dependency YAML frontmatter parser (no PyYAML required) extracts title, type, status, tags, updated, and superseded_by; when status is superseded, the file node signature is set to 'markdown [superseded]' (matching existing TaskWeave JSON convention)",
+        "done": true
+      },
+      {
+        "text": "Typed relation bullets ('- supersedes [[Old Note]]', '- depends_on [[Spec]]') emit LINKS_TO refs using qualifier='wiki_rel' (keeping meta free for #anchor or storing rel:<type> cleanly), and indexer.resolve() passes rel:<type> into emit(..., meta=...) without treating it as a heading anchor",
+        "done": true
+      },
+      {
+        "text": "indexer.resolve() also maps Markdown frontmatter title and first H1 into stem_to_files so [[Note Title]] resolves alongside [[filename-stem]], and unit tests verify observations, frontmatter status, typed edges.meta, and title resolution",
+        "done": true
+      }
+    ],
+    "files": [
+      "src/codesearch/parsers/md_parser.py",
+      "src/codesearch/parsers/doc_structure.py",
+      "src/codesearch/indexer.py",
+      "src/codesearch/embedder.py",
+      "src/codesearch/cli.py",
+      "src/codesearch/mcp_server.py",
+      "tests/test_codesearch_parsers.py"
+    ],
+    "custom": {}
+  },
+  "links": {
+    "wiki": [],
+    "docs": [],
+    "commits": [],
+    "urls": []
+  },
+  "evidence": [
+    "pytest F:\\AI\\codesearch\\tests: 76 passed"
+  ],
+  "invalidation": null,
+  "extra": {},
+  "history": [
+    {
+      "from": "todo",
+      "to": "done",
+      "at": "2026-11-28T17:54:16Z",
+      "reason": "Implemented and verified"
+    }
+  ]
+}
