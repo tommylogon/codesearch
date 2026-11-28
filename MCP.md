@@ -390,6 +390,25 @@ Returns trailing lines from the rotating diagnostic log (stage timings, embedder
 
 ---
 
+### `refresh_index`
+Incrementally re-scans modified files for a registered `index`, invalidates cached vector matrices, and optionally embeds/packs new text (failing soft if the embedder endpoint is offline).
+
+**Parameters:**
+- `index` *(string, required)*: Registered index alias or indexed repository path.
+- `force` *(boolean, optional, default: false)*: Re-parse every file regardless of mtime/hash.
+- `embed` *(boolean, optional, default: false)*: Also embed pending texts and refresh `.npy` packs.
+- `embed_limit` *(integer | null, optional, default: 500)*: Cap new embeddings per call when `embed=true`.
+
+```json
+{
+  "index": "codesearch",
+  "force": false,
+  "embed": false
+}
+```
+
+---
+
 ## Agentic Memory Tools (`writable` Vault Indexes)
 
 Register a dedicated writable Markdown vault (keeping code indexes read-only by default):

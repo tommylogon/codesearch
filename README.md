@@ -30,7 +30,7 @@
 
 ## Supported File Formats
 
-> For a deep technical breakdown of how each extension is parsed, graphed, and routed across the 4+1 vector spaces, see [INDEXING_PIPELINE.md](INDEXING_PIPELINE.md).
+> For a deep technical breakdown of how each extension is parsed, graphed, and routed across the 4+1 vector spaces, see [INDEXING_PIPELINE.md](INDEXING_PIPELINE.md). For full command and tool references, see [CLI.md](CLI.md) and [MCP.md](MCP.md).
 
 `codesearch` extracts honest structure from source code, documents, structured data, transcripts, and images out of the box:
 
