@@ -51,6 +51,12 @@ When you want strict, compiler-grade cross-referencing, use Obsidian-style wikil
 * Any scene containing `[[Florum]]` or `[[#Florum]]` generates a real `LINKS_TO` reference edge in the graph.
 * Running `codesearch refs Florum` (or calling `find_references("Florum")` via MCP) reports every chapter, scene, and dossier where that entity is actively referenced.
 
+#### C. Automatic Closed-Vocabulary `MENTIONS` Linking (No Manual Wikilinks Required)
+You do not have to wrap every character name in `[[brackets]]` just to keep the graph connected:
+* Any dossier under `characters/`, `wiki/`, `places/`, `lore/`, `items/`, or `factions/` (or any note with YAML frontmatter `type:` / `aliases:`) registers its canonical title, H1 heading, aliases, and unambiguous character first name into a closed-vocabulary Trie.
+* Scene prose mentioning `"Sammy"` or `"Florum"` automatically gets a distinct `MENTIONS` edge (never conflated with explicit author `LINKS_TO` links), surfacing under `mentioned_in` in `find_references`, `code_neighbors`, and `build_context`.
+* Add nicknames cleanly via YAML frontmatter `aliases: [Nickname, "Title"]` so scenes using a nickname link back to the right character dossier with zero LLM calls.
+
 ---
 
 ### 4. Epistemic Integrity (Who Knows What, and When)

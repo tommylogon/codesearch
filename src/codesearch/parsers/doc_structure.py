@@ -485,9 +485,9 @@ def parse_structured_text(src: str, *, max_chunk_chars: int = 2400) -> dict:
     nodes: list[dict] = []
     refs = []
     buf: list[str] = []
+    cur_chars = 0
     start = 1
     for idx, ln in enumerate(lines, 1):
-        cur_chars = sum(len(x) + 1 for x in buf)
         if (not ln.strip() and len(buf) >= 20) or (buf and cur_chars + len(ln) > max_chunk_chars and not ln.strip()):
             chunk = "\n".join(buf).strip()
             if chunk:
@@ -498,12 +498,14 @@ def parse_structured_text(src: str, *, max_chunk_chars: int = 2400) -> dict:
                               "line_start": start, "line_end": idx - 1})
                 extract_prose_refs(chunk, q, refs)
             buf = []
+            cur_chars = 0
             start = idx + 1
         else:
             if not buf and not ln.strip():
                 start = idx + 1
                 continue
             buf.append(ln)
+            cur_chars += len(ln) + 1
     if buf:
         chunk = "\n".join(buf).strip()
         if chunk:

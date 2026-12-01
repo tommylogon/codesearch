@@ -14,7 +14,7 @@
     "graph"
   ],
   "created": "2026-11-18",
-  "updated": "2026-11-18",
+  "updated": "2026-11-30",
   "horizon": "next",
   "effort": "",
   "goal": "",
@@ -22,7 +22,11 @@
     "blocks": [],
     "blocked_by": [],
     "depends_on": [],
-    "related": [],
+    "related": [
+      "task-28",
+      "task-29",
+      "task-30"
+    ],
     "parent": null,
     "children": [],
     "supersedes": [],

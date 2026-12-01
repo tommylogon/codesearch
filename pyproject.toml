@@ -40,7 +40,8 @@ dependencies = [
     "pillow>=9.0.0",
     "numpy>=1.20.0",
     "requests>=2.25.0",
-    "pypdf>=4.0.0"
+    "pypdf>=4.0.0",
+    "pathspec>=0.12.1,<2"
 ]
 
 [project.scripts]

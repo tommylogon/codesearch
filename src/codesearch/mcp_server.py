@@ -69,7 +69,7 @@ MCP_INSTRUCTIONS = """\
 Multi-index hybrid keyword (SQLite FTS5) + 4-part semantic vector search and relational graph server.
 
 CRITICAL RULES (READ BEFORE CALLING `search_code`):
-0. REQUIRED `index`: There is NO default workspace. Every tool call (except `list_indexes` and `codesearch_logs`) MUST pass `index` (alias from `list_indexes()` or repo path).
+0. Omit `index` on `search_code` to search all registered indexes. Pass an index alias or repo path to scope a search or use graph, outline, code, refresh, and stats tools.
 1. DO NOT STUFF A BAG OF SYNONYMS INTO `query`!
    - WRONG: `search_code(index="viwo", query="habits quirks involuntary persona traits speech_pattern fears traumas")`
      (Why wrong: `query` is embedded as a sentence AND keyword-searched with AND across words. Dumping 8-10 disconnected synonyms muddies the embedding vector and breaks keyword AND!)
@@ -110,6 +110,7 @@ _banner_logged: set[str] = set()
 _log = diag.get_logger("mcp")
 _VALID_LOG_COMPONENTS = frozenset({"mcp", "cli", "web", "public_api"})
 _INDEX_LIMITER = anyio.CapacityLimiter(8)
+_MEMORY_WRITE_LIMITER = anyio.CapacityLimiter(1)
 _DIAG_LIMITER = anyio.CapacityLimiter(4)
 
 
@@ -242,6 +243,8 @@ def _compact(hit: dict) -> dict:
     }
     if hit.get("sim") is not None:
         out["sim"] = hit["sim"]
+    if hit.get("ranks"):
+        out["ranks"] = hit["ranks"]
     if hit["signature"]:
         out["signature"] = hit["signature"]
     if hit["docstring"]:
@@ -261,7 +264,7 @@ async def list_indexes() -> dict:
             span["count"] = len(items)
             return {
                 "count": len(items),
-                "usage": "Pass `index` (id or indexed directory path) on every search, graph, outline, code, and stats call.",
+                "usage": "Omit `index` to search all indexes. Pass an index id or path to scope searches and use file or graph tools.",
                 "registry_file": str(registry.registry_path()),
                 "indexes": items,
             }
@@ -271,7 +274,7 @@ async def list_indexes() -> dict:
 
 @mcp.tool()
 async def search_code(
-    index: str,
+    index: str | None = None,
     query: str = "",
     part: str | None = None,
     kind: str | None = None,
@@ -288,7 +291,7 @@ async def search_code(
     after: str | None = None,
     before: str | None = None,
 ) -> dict:
-    """Hybrid search (SQLite FTS5 keyword + 4-part semantic vectors fused by RRF) over a required `index`.
+    """Hybrid keyword and semantic search across all registered indexes or one selected `index`.
 
     HOW TO CALL THIS TOOL CORRECTLY:
     1. Concept + OR synonyms (BEST for exploration):
@@ -302,11 +305,11 @@ async def search_code(
     Each hit returns `sim` (raw max cosine 0..1), `ranks` (keyword vs vec:* breakdown), and 1-hop graph relations."""
 
     def _run(entry: registry.IndexEntry, _conn, searcher: Searcher, span: dict) -> dict:
-        safe_offset = max(0, int(offset or 0))
+        safe_offset = max(0, int(offset or 0)) if index is not None else 0
         try:
             hits = searcher.search(
                 query,
-                limit=limit,
+                limit=limit if index is not None else limit + max(0, offset),
                 offset=safe_offset,
                 kinds=[kind] if kind else None,
                 languages=[language] if language else None,
@@ -347,6 +350,35 @@ async def search_code(
                 out["timings_ms"] = searcher.last_timings
         return out
 
+    if index is None:
+        results = {}
+        entries = registry.all_entries(extra_specs=_CLI_INDEX_SPECS)
+
+        async def search_index(index_id: str) -> None:
+            try:
+                results[index_id] = await _call_index_async("search_code", index_id, _run)
+            except Exception as exc:
+                results[index_id] = {"error": str(exc)}
+
+        async with anyio.create_task_group() as group:
+            for index_id in entries:
+                group.start_soon(search_index, index_id)
+        hits = [
+            {**hit, "index": index_id}
+            for index_id, result in results.items()
+            for hit in result.get("results", [])
+        ]
+        hits.sort(key=lambda hit: (-hit["score"], hit["index"], hit["file"], hit["id"]))
+        start = max(0, offset)
+        return {
+            "results": hits[start:start + limit],
+            "total_matched": sum(result.get("total_matched", 0) for result in results.values()),
+            "indexes": {
+                index_id: {k: v for k, v in results[index_id].items() if k in ("error", "note", "total_matched")}
+                for index_id in sorted(results)
+            },
+        }
+
     return await _call_index_async(
         "search_code",
         index,
@@ -362,7 +394,7 @@ async def search_code(
 
 
 _SEARCH_CODE_PARAM_DOCS = {
-    "index": "REQUIRED registered index alias (from list_indexes(), e.g. 'viwo', 'codesearch', 'code') or absolute repo path.",
+    "index": "Registered index alias or absolute repo path. Omit to search all registered indexes.",
     "query": (
         "Short natural-language concept (2-7 words, e.g. 'how character fear triggers panic') or single symbol name. "
         "NEVER stuff a bag of disconnected synonyms here (e.g. DO NOT pass 'habits quirks persona speech_pattern fears traumas'). "
@@ -435,12 +467,16 @@ async def code_neighbors(index: str, symbol: str, direction: str = "both", depth
             out["callers"] = fmt(walk(node["id"], graph.callers))
             if lf := walk(node["id"], graph.linked_from):
                 out["linked_from"] = fmt(lf)
+            if mf := walk(node["id"], graph.mentioned_in):
+                out["mentioned_in"] = fmt(mf)
             if cf := walk(node["id"], graph.connected_from):
                 out["connected_from"] = fmt(cf)
         if direction in ("callees", "both"):
             out["callees"] = fmt(walk(node["id"], graph.callees))
             if lt := walk(node["id"], graph.links_to):
                 out["links_to"] = fmt(lt)
+            if mt := walk(node["id"], graph.mentions):
+                out["mentions"] = fmt(mt)
             if ct := walk(node["id"], graph.connects_to):
                 out["connects_to"] = fmt(ct)
         if node["kind"] == "variable":
@@ -454,7 +490,7 @@ async def code_neighbors(index: str, symbol: str, direction: str = "both", depth
 @mcp.tool()
 async def find_references(index: str, symbol: str) -> dict:
     """Everything that touches a symbol in a required `index`: callers (functions),
-    readers/writers (variables), importers, subclasses, and wikilinks."""
+    readers/writers (variables), importers, subclasses, wikilinks, and prose MENTIONS."""
 
     def _run(entry: registry.IndexEntry, conn, _searcher, span: dict) -> dict:
         found = graph.find_symbol(conn, symbol)
@@ -473,7 +509,7 @@ async def find_references(index: str, symbol: str) -> dict:
             **{
                 k: v["items"]
                 for k, v in rel.items()
-                if k in ("called_by", "referenced_by", "imported_by", "inherited_by", "linked_from")
+                if k in ("called_by", "referenced_by", "imported_by", "inherited_by", "linked_from", "mentioned_in")
             },
         }
 
@@ -715,7 +751,12 @@ async def refresh_index(
             entry.db_path.parent.mkdir(parents=True, exist_ok=True)
             conn = db.connect(entry.db_path)
             try:
-                res = indexer.index(conn, root=entry.path, force=force)
+                log = _ensure_log()
+
+                def progress(message: str) -> None:
+                    log.debug("REFRESH index=%s %s", entry.id, message)
+
+                res = indexer.index(conn, root=entry.path, force=force, progress=progress)
                 out: dict = {
                     "index": entry.id,
                     "repo_root": str(entry.path),
@@ -729,7 +770,7 @@ async def refresh_index(
                 if embed:
                     try:
                         embedder.preflight()
-                        emb_res = embedder.build(conn, limit=embed_limit)
+                        emb_res = embedder.build(conn, progress=progress, limit=embed_limit, root=entry.path)
                         out["embed"] = emb_res
                         try:
                             out["pack"] = embedder.pack_vectors(conn)
@@ -812,7 +853,7 @@ async def write_memory(
                 span["error"] = str(exc)
                 return {"index": entry.id, "error": str(exc)}
 
-    return await anyio.to_thread.run_sync(_run, limiter=_INDEX_LIMITER)
+    return await anyio.to_thread.run_sync(_run, limiter=_MEMORY_WRITE_LIMITER)
 
 
 @mcp.tool()
@@ -863,7 +904,92 @@ async def supersede_memory(
                 span["error"] = str(exc)
                 return {"index": entry.id, "error": str(exc)}
 
-    return await anyio.to_thread.run_sync(_run, limiter=_INDEX_LIMITER)
+    return await anyio.to_thread.run_sync(_run, limiter=_MEMORY_WRITE_LIMITER)
+
+
+@mcp.tool()
+async def remember(
+    index: str,
+    title: str,
+    action: str = "preview",
+    target: str = "",
+    query: str = "",
+    folder: str = "",
+    observations: list[dict | str] | None = None,
+    relations: list[dict | str] | None = None,
+    body: str = "",
+    tags: list[str] | None = None,
+    embed: bool = True,
+) -> dict:
+    """Preview related active memories before saving. Then choose create, reuse, append, or replace explicitly.
+
+    For reuse, append, or replace, pass the selected candidate's vault-relative path as target.
+    Preview uses title or query and can be scoped to a folder. Replace keeps the old note as history.
+    """
+
+    def _run() -> dict:
+        with _trace_tool("remember", index=index, action=action) as span:
+            try:
+                entry = registry.require_writable_index(index, extra_specs=_CLI_INDEX_SPECS)
+            except registry.IndexResolutionError as exc:
+                return _index_error_payload(exc, getattr(exc, "available", None))
+            except PermissionError as exc:
+                return {"error": str(exc)}
+            try:
+                result = memory.remember(
+                    entry.path, entry.db_path, title=title, action=action, target=target, query=query,
+                    folder=folder, observations=observations, relations=relations, body=body, tags=tags, embed=embed,
+                )
+                if action in {"create", "append", "replace"}:
+                    _invalidate_vector_cache(entry)
+                return {"index": entry.id, **result}
+            except Exception as exc:
+                span["error"] = str(exc)
+                return {"index": entry.id, "error": str(exc)}
+
+    return await anyio.to_thread.run_sync(_run, limiter=_MEMORY_WRITE_LIMITER)
+
+
+@mcp.tool()
+async def maintain_memories(
+    index: str,
+    stale_days: int = 90,
+    retire_path: str = "",
+    replacement_path: str = "",
+    embed: bool = True,
+    folder: str = "",
+    include_similar: bool = False,
+    retirements: list[dict[str, str]] | None = None,
+) -> dict:
+    """Preview exact duplicates and stale active memories, or retire explicitly selected notes.
+
+    Set include_similar for review-only lexical matches and possible conflicts. Scope review using folder.
+    To prune stale notes, pass retirements with path, revision from stale_candidates, and optional replacement_path.
+    The single-note retire_path and replacement_path workflow remains available.
+    """
+
+    def _run() -> dict:
+        with _trace_tool("maintain_memories", index=index, retire_path=retire_path) as span:
+            try:
+                entry = registry.require_writable_index(index, extra_specs=_CLI_INDEX_SPECS)
+            except registry.IndexResolutionError as exc:
+                return _index_error_payload(exc, getattr(exc, "available", None))
+            except PermissionError as exc:
+                return {"error": str(exc)}
+            try:
+                result = memory.maintain_memories(
+                    entry.path, entry.db_path, stale_days=stale_days, retire_path=retire_path,
+                    replacement_path=replacement_path, embed=embed, folder=folder,
+                    include_similar=include_similar, retirements=retirements,
+                )
+                if retire_path or retirements:
+                    _invalidate_vector_cache(entry)
+                return {"index": entry.id, **result}
+            except Exception as exc:
+                span["error"] = str(exc)
+                return {"index": entry.id, "error": str(exc)}
+
+    return await anyio.to_thread.run_sync(_run, limiter=_MEMORY_WRITE_LIMITER)
 
 
 @mcp.tool()
@@ -873,8 +999,9 @@ async def build_context(
     depth: int = 2,
     compact: bool = False,
     include_superseded: bool = False,
+    include_mentions: bool = True,
 ) -> dict:
-    """Bundle a memory note, its observations, and 1..depth hops of incoming/outgoing typed wikilink relations in one call."""
+    """Bundle a memory note, its observations, and 1..depth hops of incoming/outgoing typed wikilink relations (plus optional inferred MENTIONS) in one call."""
 
     def _run(entry: registry.IndexEntry, conn, _searcher, span: dict) -> dict:
         try:
@@ -885,6 +1012,7 @@ async def build_context(
                 depth=depth,
                 compact=compact,
                 include_superseded=include_superseded,
+                include_mentions=include_mentions,
             )
             res["index"] = entry.id
             span["related"] = len(res.get("related", []))
@@ -901,6 +1029,7 @@ async def build_context(
         depth=depth,
         compact=compact,
         include_superseded=include_superseded,
+        include_mentions=include_mentions,
     )
 
 

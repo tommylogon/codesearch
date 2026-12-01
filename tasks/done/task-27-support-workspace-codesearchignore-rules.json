@@ -1,0 +1,74 @@
+{
+  "schema_version": 1,
+  "id": "task-27",
+  "kind": "task",
+  "number": 27,
+  "title": "Support workspace .codesearchignore rules",
+  "status": "done",
+  "priority": "medium",
+  "area": "",
+  "tags": [],
+  "created": "2026-11-30",
+  "updated": "2026-11-30",
+  "horizon": "",
+  "effort": "",
+  "goal": "",
+  "relations": {
+    "blocks": [],
+    "blocked_by": [],
+    "depends_on": [],
+    "related": [
+      "task-26"
+    ],
+    "parent": null,
+    "children": [],
+    "supersedes": [],
+    "superseded_by": [],
+    "invalidates": [],
+    "invalidated_by": []
+  },
+  "sections": {
+    "what": "Add root-level Git-style .codesearchignore rules to CodeSearch discovery and incremental indexing. Use them in E:\\AI to skip bundled ComfyUI Python and the Wan2GP virtual environment while retaining generated media.",
+    "why": "",
+    "how": "",
+    "verify": "",
+    "acceptance": [
+      {
+        "text": "Ignored folders are pruned during scanning and ignored files cannot be reintroduced through targeted refresh.",
+        "done": true
+      },
+      {
+        "text": "Previously indexed paths that become ignored are removed on refresh.",
+        "done": true
+      },
+      {
+        "text": "E:\\AI excludes the two Python environments while keeping generated media and the wiki.",
+        "done": true
+      }
+    ],
+    "files": [
+      "src/codesearch/indexer.py",
+      "pyproject.toml"
+    ],
+    "custom": {}
+  },
+  "links": {
+    "wiki": [],
+    "docs": [],
+    "commits": [],
+    "urls": []
+  },
+  "evidence": [
+    "77 CodeSearch tests passed. Regression verifies anchored Git-style rules, file negation, pruning, removal of previously indexed paths, targeted-refresh consistency, and retention of Git-ignored outputs.",
+    "E:\\AI\\.codesearchignore excludes ComfyUI_windows_portable/python_embeded and Wan2GP/env_venv. Independent enumeration estimates 76,575 to 8,794 candidates and retains both generated-output trees and wiki content. Live refresh requires CodeSearch MCP reload."
+  ],
+  "invalidation": null,
+  "extra": {},
+  "history": [
+    {
+      "from": "todo",
+      "to": "done",
+      "at": "2026-11-30T17:29:04Z"
+    }
+  ]
+}

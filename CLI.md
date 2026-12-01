@@ -28,6 +28,8 @@ Global flags must appear **before** the subcommand:
 ### `index`
 Incrementally scan, hash, parse changed files, resolve graph edges, and optionally embed new text.
 
+A `.codesearchignore` file at the index root applies Git-style ignore rules to index refreshes. For example, `/vendor/` skips a root-level dependency tree. Git's own ignore files have no effect on CodeSearch, so generated media can remain searchable.
+
 ```powershell
 codesearch.bat -r F:\AI\codesearch index [--force] [--embed | --no-embed] [--embed-limit N] [--images]
 ```
@@ -71,6 +73,8 @@ codesearch.bat -r F:\AI\codesearch stats
 
 ### `search` *(default subcommand)*
 Hybrid FTS5 BM25 + 4-part semantic RRF search with boolean filters, path globs, date bounds, and optional stage-2 reranking.
+
+CLI `search` queries one database selected by `-r` or `--db`. Without either flag it uses the database for `CODESEARCH_ROOT` or the current directory. For one ranked search across all registered indexes, use [MCP `search_code` with `index` omitted](MCP.md#search_code).
 
 ```powershell
 codesearch.bat -r F:\AI\codesearch search "authentication flow" --path "src/*.py" --not-path "tests/" --must token --should jwt --not mock -n 10

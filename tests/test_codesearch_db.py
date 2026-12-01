@@ -308,6 +308,29 @@ def test_json_reference_keys_resolve_to_connects_to_edges(tmp_path):
         conn.close()
 
 
+def test_workspace_ignore_prunes_and_removes_indexed_files(tmp_path):
+    for name in ("runtime/keep.txt", "nested/runtime/keep.txt", "output/example.txt", "draft.txt", "keep.txt"):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("searchable example", encoding="utf-8")
+
+    with db.connect(tmp_path / ".codesearch" / "codesearch.db") as conn:
+        indexer.index(conn, root=tmp_path)
+        (tmp_path / ".codesearchignore").write_text(
+            "/runtime/\n!/runtime/keep.txt\n/*.txt\n!/keep.txt\n", encoding="utf-8"
+        )
+        (tmp_path / ".gitignore").write_text("/output/\n", encoding="utf-8")
+
+        result = indexer.index(conn, root=tmp_path)
+        assert result["removed"] == 2
+        assert {row[0] for row in conn.execute("SELECT rel_path FROM files")} == {
+            "keep.txt", "nested/runtime/keep.txt", "output/example.txt"
+        }
+
+        indexer.index_files(tmp_path, ["runtime/keep.txt", "draft.txt"], conn=conn)
+        assert conn.execute("SELECT count(*) FROM files").fetchone()[0] == 3
+
+
 def test_generated_index_files_are_skipped(tmp_path):
     """A manifest that repeats other files' content is not indexed a second time."""
     (tmp_path / "card.json").write_text(json.dumps({"name": "Aelrie"}), encoding="utf-8")
@@ -966,8 +989,8 @@ def test_diag_mcp_timings_stall_watchdog_and_query_timeout(tmp_path, monkeypatch
 
 
 
-def test_mcp_requires_index_schema_errors_and_multi_index_isolation(tmp_path, monkeypatch):
-    """MCP tools require an explicit `index`, never fall back silently, and isolate per repo."""
+def test_mcp_cross_index_search_and_explicit_index_isolation(tmp_path, monkeypatch):
+    """Search can span all indexes, while explicit requests stay isolated."""
     import asyncio
     from codesearch import cli, diag, mcp_server, registry
 
@@ -1004,7 +1027,6 @@ def test_mcp_requires_index_schema_errors_and_multi_index_isolation(tmp_path, mo
     try:
         tools = asyncio.run(mcp_server.mcp.get_tools())
         index_required_tools = (
-            "search_code",
             "code_neighbors",
             "find_references",
             "file_outline",
@@ -1016,6 +1038,7 @@ def test_mcp_requires_index_schema_errors_and_multi_index_isolation(tmp_path, mo
             req = tools[tool_name].parameters.get("required", [])
             assert "index" in req, f"{tool_name} must require `index`"
         assert tools["list_indexes"].parameters.get("required", []) == []
+        assert "index" not in tools["search_code"].parameters.get("required", [])
 
         # Register alpha in JSON file, beta via CODESEARCH_INDEXES, gamma via CODESEARCH_ROOT.
         registry.upsert_entry(alpha, name="alpha", description="Sky simulator")
@@ -1032,6 +1055,10 @@ def test_mcp_requires_index_schema_errors_and_multi_index_isolation(tmp_path, mo
         by_id = {it["id"]: it for it in listed["indexes"]}
         assert {"alpha", "beta", "gamma_env"} <= set(by_id)
         assert by_id["alpha"]["ready"] is True
+
+        combined = search_fn(should_terms=["starlight_beacon", "deep_cavern"], strict=True)
+        assert {"alpha", "beta"} <= {hit["index"] for hit in combined["results"]}
+        assert {"alpha", "beta", "gamma_env"} <= set(combined["indexes"])
 
         # Empty or unknown index must return clear errors and never create a DB or fall back.
         for bad_idx in ("", "   ", "nonexistent_alias", str(unindexed)):
@@ -2222,6 +2249,95 @@ def test_glob_path_not_path_and_mcp_fuzzy_outline_get_code_offset_refresh(tmp_pa
         )
         assert proc.returncode == 0
         assert "codesearch" in proc.stdout.lower()
+    finally:
+        mcp_server.clear_caches()
+        config.set_root(orig_root)
+
+
+def test_indexer_resolve_emits_mentions_and_respects_explicit_links(tmp_path):
+    # 1. Pure code repo must emit zero MENTIONS edges
+    code_root = tmp_path / "code_only"
+    (code_root / "engine").mkdir(parents=True)
+    (code_root / "engine" / "app.py").write_text("def greet():\n    return 'Sammy'\n", encoding="utf-8")
+    (code_root / "README.md").write_text("# App\n\nSammy is a test string.\n", encoding="utf-8")
+    code_conn = db.connect(code_root / "code.db")
+    try:
+        code_res = indexer.index(code_conn, root=code_root)
+        assert code_res["edges"].get("MENTIONS", 0) == 0
+    finally:
+        code_conn.close()
+
+    # 2. Story vault emits MENTIONS for unlinked prose, skips pairs with explicit LINKS_TO,
+    #    and resolves both duplicate profile.md and alias targets via enriched entity_linker.
+    story = tmp_path / "story"
+    for rel, text in {
+        "characters/jake_halloway.md": (
+            "---\n"
+            "title: Jake Halloway\n"
+            "aliases: [Grabby Raccoon]\n"
+            "---\n"
+            "# Jake Halloway\n\nProtagonist.\n"
+        ),
+        "characters/jake_halloway/profile.md": "# Jake Halloway\n\nFull dossier.\n",
+        "characters/sammy_lopez.md": "# Sammy Lopez\n\nSkater.\n",
+        "scenes/ch01.md": (
+            "# Chapter 1\n\n"
+            "**Characters Present:** Grabby Raccoon\n\n"
+            "Jake Halloway talked to Sammy near the lockers.\n"
+        ),
+    }.items():
+        p = story / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding="utf-8")
+
+    conn = db.connect(story / ".codesearch" / "codesearch.db")
+    try:
+        res = indexer.index(conn, root=story)
+        assert res["edges"].get("MENTIONS", 0) >= 1
+
+        links = edges(conn, "LINKS_TO")
+        mentions = edges(conn, "MENTIONS")
+
+        # Explicit entity ref ("Grabby Raccoon") resolves via alias to jake_halloway.md
+        assert ("scenes/ch01.md::Chapter 1", "characters/jake_halloway.md", "entity") in links
+        # Because (Chapter 1 -> jake_halloway.md) is already an explicit LINKS_TO, MENTIONS must not duplicate it
+        assert not any(
+            s == "scenes/ch01.md::Chapter 1" and t == "characters/jake_halloway.md"
+            for s, t, _ in mentions
+        )
+        # Unlinked prose mentions of Sammy and Jake's profile.md ARE emitted as MENTIONS
+        assert ("scenes/ch01.md::Chapter 1", "characters/sammy_lopez.md", "first_name") in mentions
+        assert ("scenes/ch01.md::Chapter 1", "characters/jake_halloway/profile.md", "exact") in mentions
+
+        # graph.py helpers & summary surface MENTIONS distinctly from LINKS_TO
+        ch1_node = node(conn, "scenes/ch01.md::Chapter 1")
+        sammy_file = node(conn, "characters/sammy_lopez.md")
+        assert any(r["file"] == "characters/sammy_lopez.md" for r in graph.mentions(conn, ch1_node["id"]))
+        assert any(r["file"] == "scenes/ch01.md" for r in graph.mentioned_in(conn, sammy_file["id"]))
+        refs = graph.references(conn, sammy_file["id"])
+        assert any(r["file"] == "scenes/ch01.md" and r["mode"] == "MENTIONS" for r in refs)
+        sammy_summary = graph.summary(conn, sammy_file["id"])
+        assert sammy_summary["mentioned_in"]["count"] == 1
+        assert "linked_from" not in sammy_summary
+        ch1_summary = graph.summary(conn, ch1_node["id"])
+        assert ch1_summary["links_to"]["count"] >= 1
+        assert ch1_summary["mentions"]["count"] >= 1
+    finally:
+        conn.close()
+
+    # MCP find_references & code_neighbors expose mentioned_in / mentions cleanly
+    from codesearch import mcp_server
+
+    orig_root = config.REPO_ROOT
+    mcp_server.clear_caches()
+    try:
+        idx = str(story)
+        fref = _call_mcp(mcp_server.find_references, idx, "characters/sammy_lopez.md")
+        assert any("scenes/ch01.md" in item for item in fref.get("mentioned_in", []))
+        nb_in = _call_mcp(mcp_server.code_neighbors, idx, "characters/sammy_lopez.md", "callers", 1)
+        assert any(r["file"] == "scenes/ch01.md" for r in nb_in.get("mentioned_in", []))
+        nb_out = _call_mcp(mcp_server.code_neighbors, idx, "scenes/ch01.md::Chapter 1", "callees", 1)
+        assert any(r["file"] == "characters/sammy_lopez.md" for r in nb_out.get("mentions", []))
     finally:
         mcp_server.clear_caches()
         config.set_root(orig_root)

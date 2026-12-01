@@ -15,7 +15,7 @@
     "basic-memory"
   ],
   "created": "2026-11-28",
-  "updated": "2026-11-28",
+  "updated": "2026-11-30",
   "horizon": "now",
   "effort": "M",
   "goal": "Local-first agentic memory inside codesearch",
@@ -26,7 +26,12 @@
     ],
     "blocked_by": [],
     "depends_on": [],
-    "related": [],
+    "related": [
+      "task-28",
+      "task-29",
+      "task-30",
+      "task-31"
+    ],
     "parent": "epic-1",
     "children": [],
     "supersedes": [],

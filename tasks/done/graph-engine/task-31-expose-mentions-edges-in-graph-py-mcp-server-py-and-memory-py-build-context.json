@@ -1,0 +1,106 @@
+{
+  "schema_version": 1,
+  "id": "task-31",
+  "kind": "task",
+  "number": 31,
+  "title": "Expose MENTIONS edges in graph.py, mcp_server.py, and memory.py build_context",
+  "status": "done",
+  "priority": "high",
+  "area": "graph-engine",
+  "tags": [
+    "entity-linking",
+    "mentions",
+    "graph-engine",
+    "mcp-server",
+    "memory"
+  ],
+  "created": "2026-11-30",
+  "updated": "2026-12-01",
+  "horizon": "now",
+  "effort": "S",
+  "goal": "",
+  "relations": {
+    "blocks": [
+      "task-32"
+    ],
+    "blocked_by": [
+      "task-30"
+    ],
+    "depends_on": [],
+    "related": [
+      "task-25"
+    ],
+    "parent": "task-28",
+    "children": [],
+    "supersedes": [],
+    "superseded_by": [],
+    "invalidates": [],
+    "invalidated_by": []
+  },
+  "sections": {
+    "what": "Surface MENTIONS edges across codesearch's graph query layer (src/codesearch/graph.py), MCP tools (src/codesearch/mcp_server.py), and memory vault context builder (src/codesearch/memory.py build_context) while preserving clear visual and programmatic separation from explicit LINKS_TO edges.",
+    "why": "Once indexer.py writes MENTIONS edges, graph.py (references, summary, neighborhood), mcp_server.py (find_references, code_neighbors), and memory.py (build_context) only query LINKS_TO/REFERENCES/CALLS/CONNECTS_TO today, so agents would never see the new prose links without wiring the read path.",
+    "how": "1. In src/codesearch/graph.py: add mentions(conn, node_id) and mentioned_in(conn, node_id) via _edge_briefs(..., 'MENTIONS', ...); in references() (line 113-124), include incoming MENTIONS rows with mode='MENTIONS' (plus optional meta detail); in summary() (line 152-167), add ('mentions', 'MENTIONS', out_by_kind) and ('mentioned_in', 'MENTIONS', in_by_kind) so search results show counts and top items separately from links_to/linked_from. 2. In src/codesearch/mcp_server.py: verify find_references, code_neighbors, and render_code_graph surface MENTIONS cleanly (and document 'MENTIONS' in edge-kind filter params). 3. In src/codesearch/memory.py build_context() (lines 545-586): add include_mentions: bool = True parameter (wired through mcp_server.py build_context tool) querying LINKS_TO first and MENTIONS second (label 'mentions') so explicit wikilink relations always rank before inferred mentions within max_notes. 4. Add tests in tests/test_codesearch_db.py and tests/test_memory_mcp.py.",
+    "verify": "Run pytest tests/test_codesearch_db.py tests/test_memory_mcp.py and verify find_references, code_neighbors, search_code summaries, and build_context return MENTIONS distinctly from LINKS_TO.",
+    "acceptance": [
+      {
+        "text": "graph.py adds mentions(conn, node_id) and mentioned_in(conn, node_id) helpers and surfaces MENTIONS edges in references() with mode='MENTIONS'.",
+        "done": true
+      },
+      {
+        "text": "graph.summary() reports mentions and mentioned_in buckets capped at limit without crowding out explicit links_to / linked_from edges.",
+        "done": true
+      },
+      {
+        "text": "mcp_server.py tools (find_references, code_neighbors, render_code_graph) expose MENTIONS cleanly and allow filtering by edge kind.",
+        "done": true
+      },
+      {
+        "text": "memory.py build_context() (lines 511-601) supports optional include_mentions (default True), prioritizing explicit LINKS_TO edges ahead of inferred MENTIONS edges when rolling up file-level neighbors.",
+        "done": true
+      },
+      {
+        "text": "Tests in tests/test_codesearch_db.py and tests/test_memory_mcp.py verify find_references, code_neighbors, summary(), and build_context() with MENTIONS edges.",
+        "done": true
+      }
+    ],
+    "files": [
+      "src/codesearch/graph.py",
+      "src/codesearch/mcp_server.py",
+      "src/codesearch/memory.py",
+      "tests/test_codesearch_db.py",
+      "tests/test_memory_mcp.py"
+    ],
+    "custom": {
+      "observed_outcome": "Exposed MENTIONS edges across graph.py (mentions, mentioned_in, references mode='MENTIONS', summary buckets), mcp_server.py (find_references, code_neighbors, build_context include_mentions), and memory.py (build_context traverses LINKS_TO before optional MENTIONS), with full unit and MCP integration test coverage.",
+      "predicted_outcome": "Agents calling find_references, code_neighbors, search_code, or build_context automatically see unlinked prose mentions cleanly labeled as MENTIONS separate from explicit LINKS_TO edges.",
+      "provenance": "Child 3 of task-28; verified against src/codesearch/graph.py:97-225 and src/codesearch/memory.py:511-601."
+    }
+  },
+  "links": {
+    "wiki": [],
+    "docs": [],
+    "commits": [],
+    "urls": []
+  },
+  "evidence": [
+    "pytest tests/test_entity_linker.py tests/test_memory_mcp.py tests/test_codesearch_db.py::test_indexer_resolve_emits_mentions_and_respects_explicit_links: 15 passed in 3.87s.",
+    "Verified graph.mentions(), graph.mentioned_in(), graph.references() (mode='MENTIONS'), graph.summary() (mentions/mentioned_in separate from links_to/linked_from), mcp_server.find_references (mentioned_in), mcp_server.code_neighbors (mentioned_in/mentions), and memory.build_context(include_mentions=True/False) prioritizing explicit LINKS_TO before inferred MENTIONS."
+  ],
+  "invalidation": null,
+  "extra": {},
+  "history": [
+    {
+      "from": "todo",
+      "to": "inprogress",
+      "at": "2026-12-01T13:16:18Z",
+      "by": "pid-12996"
+    },
+    {
+      "from": "inprogress",
+      "to": "done",
+      "at": "2026-12-01T13:18:49Z",
+      "reason": "All 5 acceptance criteria verified via 15/15 passing tests across graph.py, mcp_server.py, and memory.py."
+    }
+  ]
+}

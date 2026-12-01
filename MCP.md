@@ -32,7 +32,7 @@ Add to your tool's MCP configuration file (e.g. `claude_desktop_config.json`, `.
 ```
 
 ### Multi-Workspace Setup
-Every index-scoped MCP tool **requires** an explicit `index` parameter (alias or indexed directory path). No default index is silently assumed.
+Call `list_indexes()` first to inspect registered aliases and paths. `search_code` accepts an optional `index` (omit it to search across all registered indexes, which is useful when a repo imports a sibling package from another workspace). All other index-scoped tools (`find_references`, `code_neighbors`, `file_outline`, `get_code`, `render_code_graph`, `codesearch_stats`, `refresh_index`, and memory vault tools) require an explicit `index` parameter.
 
 Register workspaces persistently via CLI or pass them in `CODESEARCH_INDEXES` (`name=path;name2=path2` or JSON) or `--index name=path`:
 
@@ -76,18 +76,36 @@ Lists all registered or discovered indexes (`id`, `path`, `ready`, `writable`, `
 ### `search_code`
 Hybrid BM25 keyword search fused with 4-part semantic vectors via Reciprocal Rank Fusion (RRF).
 
+By default, `search_code` searches all registered indexes, including registered memory and document indexes. It returns a single ranked `results` list with an `index` on each hit and an `indexes` summary with per-index match counts, errors, or fallback notes. Use a hit's `index` and `file` for follow-up calls such as `get_code`. Pass `index` to search one workspace. [CLI `search`](CLI.md#search-default-subcommand) uses a single database.
+
+**All-index request**
+
+```json
+{
+  "name": "search_code",
+  "arguments": {"must_terms": ["maintain_memories"], "strict": true, "limit": 8}
+}
+```
+
 **Parameters:**
-- `index` *(string, required)*: Registered index alias (from `list_indexes`) or indexed repository directory path.
-- `query` *(string, required)*: Natural language concept or exact identifier.
-- `part` *(string, optional)*: Specific vector part (`"filename"`, `"function_name"`, `"function"`, `"comment"`).
+- `index` *(string, optional)*: Registered index alias (from `list_indexes`) or indexed repository directory path. Omit to search across all registered indexes.
+- `query` *(string, optional, default: "")*: Short natural-language concept (2-7 words) or single symbol name. Do not stuff a bag of disconnected synonyms into `query` (put alternative terms in `should_terms` and required terms in `must_terms`). May be empty (`""`) when using `must_terms` or `should_terms` alone.
+- `must_terms` *(string[], optional)*: Explicit `AND` list: every term must appear in keyword matches.
+- `should_terms` *(string[], optional)*: Explicit `OR` list: any term boosts keyword matches (use this for synonym bags and candidate identifier lists).
+- `not_terms` *(string[], optional)*: Explicit `NOT` list: excludes terms from both keyword and semantic results.
+- `part` *(string, optional)*: Specific vector part (`"filename"`, `"function_name"`, `"function"`, `"comment"`, `"image"`).
 - `kind` *(string, optional)*: Filter by node kind (`"file"`, `"class"`, `"function"`, `"method"`, `"variable"`, `"comment"`, `"section"`, `"observation"`, `"block"`, `"record"`, `"tag"`).
 - `language` *(string, optional)*: Filter by language (`"python"`, `"typescript"`, `"javascript"`, `"markdown"`, `"json"`, `"csv"`, `"html"`, `"text"`, `"pdf"`, `"image"`).
 - `path` *(string, optional)*: Repo-relative path prefix or glob (`engine/*.py`).
 - `not_path` *(string | string[], optional)*: Repo-relative path prefix(es) or globs to exclude (`tests/`, `*.test.ts`).
-- `strict` *(boolean, optional, default: false)*: Only return exact keyword hits; vectors only re-rank.
+- `strict` *(boolean, optional, default: false)*: Only return exact keyword/boolean hits; blocks semantic-only hits.
+- `rerank` *(boolean, optional)*: Run optional stage-2 cross-encoder reranking on top candidates (falls back cleanly to RRF when offline).
 - `limit` *(integer, optional, default: 8)*: Max results to return.
 - `offset` *(integer, optional, default: 0)*: Result offset for pagination (responses also include `total_matched`).
 - `after` / `before` *(string, optional)*: File modification time bounds (`YYYY-MM-DD`, ISO datetime, or Unix epoch).
+
+> **Exact Lookup & Absence Checks (instead of falling back to `rg`):**
+> `codesearch` is not fuzzy-only RAG. For exact identifier lookups or proving a term is absent, call `search_code(index=..., query="", should_terms=["termA", "termB"], strict=true)`. Omit `kind` for a full absence sweep (passing `kind="function"` excludes comments and module-level text). Note that gitignored or unindexed directories are outside the index.
 
 **Example Request:**
 ```json
@@ -140,7 +158,7 @@ Hybrid BM25 keyword search fused with 4-part semantic vectors via Reciprocal Ran
 ---
 
 ### `find_references`
-Locates everything that references, imports, calls, or links to a symbol across the chosen index.
+Locates everything that references, imports, calls, links to (`linked_from`), or prose-mentions (`mentioned_in`) a symbol across the chosen index.
 
 **Parameters:**
 - `index` *(string, required)*: Registered index alias or indexed directory path.
@@ -181,7 +199,7 @@ Locates everything that references, imports, calls, or links to a symbol across 
 ---
 
 ### `code_neighbors`
-Walks callers, callees, and variable references transitively up to N hops.
+Walks callers, callees, wikilinks (`links_to`/`linked_from`), prose mentions (`mentions`/`mentioned_in`), record connections, and variable references transitively up to N hops.
 
 **Parameters:**
 - `index` *(string, required)*: Registered index alias or indexed directory path.
@@ -314,7 +332,7 @@ Renders an annotated Set-of-Mark (`#id`) dark-theme architecture diagram for mul
 - `symbol` *(string, required)*: Symbol name or `#node_id`.
 - `depth` *(integer, optional, default: 1)*: Call graph depth.
 - `expand` *(string, optional)*: Comma-separated list of `#id` values to expand in place on the canvas.
-- `kinds` *(string, optional)*: Comma-separated edge filter (e.g. `"CALLS,IMPORTS"`).
+- `kinds` *(string, optional)*: Comma-separated edge filter (e.g. `"CALLS,IMPORTS"` or `"LINKS_TO,MENTIONS"`).
 - `return_image` *(boolean, optional, default: false)*: If true, returns binary image payload; if false, returns local PNG file path.
 
 **Example Request:**
@@ -420,12 +438,15 @@ codesearch.bat registry add F:\AI\memory --name memory --writable --desc "Local 
 ### `write_memory`
 Create, overwrite, or append an Obsidian-compatible Markdown note (`YAML frontmatter`, `- [category]` observations, `## Relations` typed wikilinks) and incrementally re-index the touched file.
 
+Repeated observation and relation entries are collapsed. When a generated filename would create a new dated copy of an identical note in the same folder, `create` reuses the existing dated note. Explicit filenames retain their existing behavior.
+
 ```json
 {
   "index": "memory",
   "title": "Auth Architecture",
   "folder": "decisions",
   "tags": ["auth", "jwt"],
+  "body": "## Context\nSwitched from long-lived JWTs to short-lived access tokens.",
   "observations": [{"category": "decision", "text": "Use short-lived access tokens."}],
   "relations": [{"type": "depends_on", "target": "2026-11-20-session-spec"}],
   "mode": "create"
@@ -445,8 +466,24 @@ Create a replacement note with `- supersedes [[old_stem]]` and atomically update
 }
 ```
 
+### `remember`
+
+Start with `{"index": "memory", "title": "Session retention policy", "folder": "decisions"}`. The default `preview` action returns up to 20 active candidates with their paths and matching text. `query` can supply a short claim when the title alone is too broad. Use `folder` to keep preview within a project or topic.
+
+Choose `create` to save a distinct note, `reuse` to return an existing note's path, `append` to add new material, or `replace` when the new note supersedes the old one. The last three actions take the selected vault-relative path as `target`. Replacement links the new and superseded notes. A same-day title collision with different content gets its own filename.
+
+### `maintain_memories`
+
+Preview exact duplicates and stale candidates in a writable vault with `{"index": "memory", "stale_days": 90}`. The preview considers indexed Markdown notes with explicit `status: active`. Duplicate notes must be in the same folder with identical content and metadata apart from `created` and `updated`. Staleness uses file modification time. Review candidates before retiring them, since age alone says nothing about whether a memory is still correct.
+
+To remove a reviewed note from default recent recall, call `maintain_memories` with its vault-relative Markdown path in `retire_path`. Optionally pass an existing active note in `replacement_path` to link the old note to the retained one. The old file stays in place with `status: superseded` and remains available with `include_superseded: true`.
+
+Set `include_similar: true` to preview candidate pairs within the same folder. Each result includes paths and matching claims. The lexical comparison uses shared terms, negation, and differing numbers to flag possible conflicts for human review. `folder` scopes the preview to a subtree.
+
+For selective pruning, copy the `path` and `revision` for each chosen note from `stale_candidates` into `retirements`. Each entry can also include `replacement_path`. Use the same `stale_days` as the preview. The tool returns a result per selection and sends changed or no-longer-stale notes back for review.
+
 ### `build_context`
-Bundle a target note, its structured observations, and 1..4 hops of incoming/outgoing typed wikilink relations (rolled up across all nodes in each file), excluding `status: superseded` notes by default.
+Bundle a target note, its structured observations, and 1..4 hops of incoming/outgoing typed wikilink relations (`LINKS_TO`) plus optional inferred prose mentions (`MENTIONS`, prioritized after explicit links), excluding `status: superseded` notes by default.
 
 ```json
 {
@@ -454,7 +491,8 @@ Bundle a target note, its structured observations, and 1..4 hops of incoming/out
   "target": "OAuth2 Session Architecture",
   "depth": 2,
   "compact": true,
-  "include_superseded": false
+  "include_superseded": false,
+  "include_mentions": true
 }
 ```
 

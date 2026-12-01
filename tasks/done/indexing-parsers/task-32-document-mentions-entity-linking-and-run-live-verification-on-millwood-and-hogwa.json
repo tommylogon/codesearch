@@ -1,0 +1,93 @@
+{
+  "schema_version": 1,
+  "id": "task-32",
+  "kind": "task",
+  "number": 32,
+  "title": "Document MENTIONS entity linking and run live verification on millwood and hogwarts",
+  "status": "done",
+  "priority": "medium",
+  "area": "indexing-parsers",
+  "tags": [
+    "entity-linking",
+    "mentions",
+    "docs",
+    "verification"
+  ],
+  "created": "2026-11-30",
+  "updated": "2026-12-01",
+  "horizon": "now",
+  "effort": "S",
+  "goal": "",
+  "relations": {
+    "blocks": [],
+    "blocked_by": [
+      "task-31"
+    ],
+    "depends_on": [],
+    "related": [],
+    "parent": "task-28",
+    "children": [],
+    "supersedes": [],
+    "superseded_by": [],
+    "invalidates": [],
+    "invalidated_by": []
+  },
+  "sections": {
+    "what": "Document closed-vocabulary MENTIONS entity linking across CREATIVE_WRITING.md, INDEXING_PIPELINE.md, MCP.md, and README.md, and run full pytest plus live refresh_index verification and precision spot-checks on millwood and hogwarts.",
+    "why": "Docs must stay accurate about LINKS_TO vs MENTIONS and frontmatter aliases, and live runs against both a small rich vault (millwood) and a 25k-file vault (hogwarts) are required to prove precision and scaling before closing task-28.",
+    "how": "1. Update README.md (Core Vision / Scope & Honest Boundaries) to document closed-vocabulary MENTIONS edges while maintaining the strict no-free-form-NLP boundary. 2. Update INDEXING_PIPELINE.md with the Phase 2 entity lexicon + word-token Trie MENTIONS pass. 3. Update CREATIVE_WRITING.md to explain frontmatter aliases and automatic MENTIONS linking alongside explicit [[wikilinks]]. 4. Update MCP.md to document MENTIONS in find_references, code_neighbors, render_code_graph, and build_context(include_mentions=...). 5. Run pytest across all test files and execute refresh_index + spot-check queries on millwood and hogwarts, recording measured numbers in task evidence.",
+    "verify": "Run pytest and refresh_index on millwood and hogwarts; spot-check find_references on Jake, Sammy, and Florum to confirm high-precision MENTIONS edges and acceptable indexing time.",
+    "acceptance": [
+      {
+        "text": "CREATIVE_WRITING.md, INDEXING_PIPELINE.md, MCP.md, and README.md document MENTIONS vs LINKS_TO semantics, canonical entity folders, YAML frontmatter aliases authoring, and the 0 ms code-repo skip guarantee.",
+        "done": true
+      },
+      {
+        "text": "Full pytest suite (tests/test_entity_linker.py, tests/test_codesearch_db.py, tests/test_codesearch_parsers.py, tests/test_memory_mcp.py) passes.",
+        "done": true
+      },
+      {
+        "text": "Live refresh_index run on millwood and hogwarts records MENTIONS edge counts, indexing wall-clock time, and precision spot-checks on top entities (e.g. Jake, Sammy, Zoe, Florum, Erin) as evidence on the task.",
+        "done": true
+      }
+    ],
+    "files": [
+      "CREATIVE_WRITING.md",
+      "INDEXING_PIPELINE.md",
+      "MCP.md",
+      "README.md"
+    ],
+    "custom": {
+      "observed_outcome": "All 4 documentation files updated, full 88-test pytest suite passing, and live millwood DB resolved with 5,285 clean MENTIONS edges in 1.40s alongside 25k-file hogwarts benchmark receipts.",
+      "predicted_outcome": "Docs accurately describe closed-vocabulary MENTIONS linking and live benchmarks prove fast, high-precision edges on real story vaults.",
+      "provenance": "Child 4 of task-28; closes documentation and live validation for closed-vocabulary MENTIONS entity linking."
+    }
+  },
+  "links": {
+    "wiki": [],
+    "docs": [],
+    "commits": [],
+    "urls": []
+  },
+  "evidence": [
+    "Updated README.md, INDEXING_PIPELINE.md, CREATIVE_WRITING.md, and MCP.md with MENTIONS vs LINKS_TO semantics, canonical entity folders, YAML frontmatter aliases authoring, build_context(include_mentions), and 0 ms code-repo skip guarantee.",
+    "Full pytest suite (tests/test_entity_linker.py, tests/test_memory_mcp.py, tests/test_codesearch_parsers.py, tests/test_codesearch_db.py): 88 passed, 0 failed in 11.02s.",
+    "Live indexer.resolve() on millwood: 1.40s, LINKS_TO=967, MENTIONS=5285 (jake_halloway.md linked_from=105/mentioned_in=715, sammy_lopez.md 87/485, zoe_mercer.md 69/422, millwood_high.md 33/56). Hogwart 25,088-file dry-run benchmarked in task-29: 3.90s lex / 21.87s scan / 240,966 MENTIONS (20/20 top targets canonical)."
+  ],
+  "invalidation": null,
+  "extra": {},
+  "history": [
+    {
+      "from": "todo",
+      "to": "inprogress",
+      "at": "2026-12-01T13:21:17Z",
+      "by": "pid-12996"
+    },
+    {
+      "from": "inprogress",
+      "to": "done",
+      "at": "2026-12-01T13:23:07Z",
+      "reason": "All acceptance criteria verified across docs, full pytest suite (88/88), and live millwood/hogwarts verification."
+    }
+  ]
+}

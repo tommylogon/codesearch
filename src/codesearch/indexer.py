@@ -13,18 +13,22 @@ import re
 import sqlite3
 import time
 from collections import defaultdict
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from fnmatch import fnmatch
 from pathlib import Path
 from urllib.parse import unquote
 
-from . import config, db, embedder
+from pathspec import GitIgnoreSpec
+
+from . import config, db, embedder, entity_linker
 from .parsers import character_card, csv_parser, html_parser, js_bridge, json_parser, md_parser, pdf_parser, py_parser, subtitle_parser
 
-RESOLVED_KINDS = ("CALLS", "REFERENCES", "IMPORTS", "INHERITS", "LINKS_TO", "CONNECTS_TO")
+RESOLVED_KINDS = ("CALLS", "REFERENCES", "IMPORTS", "INHERITS", "LINKS_TO", "CONNECTS_TO", "MENTIONS")
 JS_BATCH = 150
 # Hashing a photo library is disk-latency bound, not CPU bound. Threads overlap the I/O.
 READ_WORKERS = 8
+PARSE_WORKERS = min(os.cpu_count() or 4, 8)
+STORE_COMMIT_BATCH = 250
 BUILTIN_ATTR_CALLS = {
     "get", "set", "has", "add", "delete", "clear", "keys", "values", "entries", "items",
     "push", "pop", "shift", "unshift", "slice", "splice", "map", "filter", "forEach",
@@ -42,20 +46,37 @@ def _lang_family(lang: str) -> str:
 
 
 # --------------------------------------------------------------------------- scan
+def _load_workspace_ignore(root: Path) -> GitIgnoreSpec:
+    try:
+        rules = (root / ".codesearchignore").read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        return GitIgnoreSpec([])
+    return GitIgnoreSpec.from_lines(rules.splitlines())
+
+
 def scan(root: Path, progress=lambda msg: None) -> tuple[list[dict], dict]:
     """Walk the repo. Returns (files, skipped) where skipped counts why files were left out."""
     files: list[dict] = []
     skipped = defaultdict(int)
     root = Path(root)
+    ignore = _load_workspace_ignore(root)
     for dirpath, dirnames, filenames in os.walk(root):
         rel_dir = Path(dirpath).relative_to(root).as_posix()
         dirnames[:] = [d for d in dirnames if d not in config.IGNORE_DIRS]
+        prefix = "" if rel_dir == "." else f"{rel_dir}/"
+        if ignore.patterns:
+            kept = [d for d in dirnames if not ignore.match_file(f"{prefix}{d}/")]
+            skipped["ignored_directories"] += len(dirnames) - len(kept)
+            dirnames[:] = kept
         for fn in filenames:
             ext = os.path.splitext(fn)[1].lower()
             lang = config.LANGUAGES.get(ext) or config.IMAGE_LANGUAGES.get(ext)
             if lang is None:
                 continue
             rel = fn if rel_dir == "." else f"{rel_dir}/{fn}"
+            if ignore.patterns and ignore.match_file(rel):
+                skipped["ignored_files"] += 1
+                continue
             if rel.startswith(config.IGNORE_PREFIXES) or fn in config.IGNORE_FILES:
                 skipped["vendored"] += 1
                 continue
@@ -114,45 +135,88 @@ def _image_dims(path: Path) -> str:
 
 
 # --------------------------------------------------------------------------- parse
+_CPU_PARSE_LANGS = ("python", "markdown", "text", "json", "csv", "html")
+
+
+def _parse_cpu_one(item: tuple[str, str, str]) -> tuple[str, str, dict, float]:
+    """Top-level picklable worker for multiprocess CPU-bound parsing."""
+    rel, lang, text = item
+    t0 = time.time()
+    if lang == "python":
+        res = py_parser.parse(text, rel)
+    elif lang == "markdown":
+        res = md_parser.parse(text, rel)
+    elif lang == "text":
+        if rel.lower().endswith((".srt", ".vtt")) or text.lstrip().startswith("WEBVTT"):
+            res = subtitle_parser.parse(text, rel)
+        else:
+            res = md_parser.parse_text(text)
+    elif lang == "json":
+        res = json_parser.parse(text, rel)
+    elif lang == "csv":
+        res = csv_parser.parse(text, rel)
+    elif lang == "html":
+        res = html_parser.parse(text, rel)
+    else:
+        res = {"file_doc": "", "nodes": [], "refs": []}
+    return rel, lang, res, (time.time() - t0) * 1000.0
+
+
 def _parse_files(changed: list[dict], progress=lambda msg: None) -> tuple[dict[str, dict], list[str]]:
     """Return {rel: parsed} and a list of 'rel: reason' parse problems."""
     parsed: dict[str, dict] = {}
     problems: list[str] = []
     js_jobs: list[dict] = []
     html_scripts: dict[str, list[dict]] = {}
-    t0 = time.time()
-    for i, f in enumerate(changed, 1):
+    cpu_jobs: list[tuple[str, str, str]] = []
+    other_files: list[dict] = []
+
+    for f in changed:
+        lang = f["language"]
+        if lang in _CPU_PARSE_LANGS:
+            cpu_jobs.append((f["rel"], lang, f["text"]))
+        else:
+            other_files.append(f)
+
+    if len(cpu_jobs) >= 64 and PARSE_WORKERS > 1:
+        progress(f"  [parse] parsing {len(cpu_jobs)} files across {PARSE_WORKERS} worker processes ...")
+        with ProcessPoolExecutor(max_workers=PARSE_WORKERS) as pool:
+            for i, (rel, lang, res, f_ms) in enumerate(pool.map(_parse_cpu_one, cpu_jobs, chunksize=8), 1):
+                parsed[rel] = res
+                if lang == "html":
+                    for i2, s in enumerate(res.get("scripts", [])):
+                        js_jobs.append({"id": f"{rel}#{i2}", "text": s["text"], "ts": False, "offset": s["offset"]})
+                    html_scripts[rel] = res.get("scripts", [])
+                if i % 100 == 0 or i == len(cpu_jobs):
+                    progress(f"  [parse {i}/{len(cpu_jobs)}] {rel} ({lang})")
+                if f_ms >= 250.0:
+                    n_cnt = len((res or {}).get("nodes") or ())
+                    progress(f"    -> parsed {rel} in {f_ms:.0f}ms ({n_cnt} nodes)")
+    else:
+        for i, item in enumerate(cpu_jobs, 1):
+            rel, lang, res, f_ms = _parse_cpu_one(item)
+            parsed[rel] = res
+            if lang == "html":
+                for i2, s in enumerate(res.get("scripts", [])):
+                    js_jobs.append({"id": f"{rel}#{i2}", "text": s["text"], "ts": False, "offset": s["offset"]})
+                html_scripts[rel] = res.get("scripts", [])
+            if lang == "text" or len(changed) <= 250 or i % 25 == 0 or i == len(cpu_jobs):
+                progress(f"  [parse {i}/{len(cpu_jobs)}] {rel} ({lang}, {len(item[2]):,} chars)")
+            if f_ms >= 250.0:
+                n_cnt = len((res or {}).get("nodes") or ())
+                progress(f"    -> parsed {rel} in {f_ms:.0f}ms ({n_cnt} nodes)")
+
+    for f in other_files:
         f_t0 = time.time()
         text, lang, rel = f["text"], f["language"], f["rel"]
-        if len(changed) <= 250 or i % 25 == 0 or i == len(changed):
-            progress(f"  [parse {i}/{len(changed)}] {rel} ({lang}, {len(text):,} chars)")
-        if lang == "python":
-            parsed[rel] = py_parser.parse(text, rel)
-        elif lang == "markdown":
-            parsed[rel] = md_parser.parse(text, rel)
-        elif lang == "text":
-            if rel.lower().endswith((".srt", ".vtt")) or text.lstrip().startswith("WEBVTT"):
-                parsed[rel] = subtitle_parser.parse(text, rel)
-            else:
-                parsed[rel] = md_parser.parse_text(text)
-        elif lang == "json":
-            parsed[rel] = json_parser.parse(text, rel)
-        elif lang == "csv":
-            parsed[rel] = csv_parser.parse(text, rel)
-        elif lang == "html":
-            res = html_parser.parse(text, rel)
-            parsed[rel] = res
-            for i2, s in enumerate(res.get("scripts", [])):
-                js_jobs.append({"id": f"{rel}#{i2}", "text": s["text"], "ts": False, "offset": s["offset"]})
-            html_scripts[rel] = res.get("scripts", [])
-        elif lang in ("typescript", "javascript"):
+        if lang in ("typescript", "javascript"):
             js_jobs.append({"id": rel, "text": text, "ts": lang == "typescript", "offset": 0})
         elif lang == "pdf":
             res = pdf_parser.parse(f["path"], rel, progress=progress)
             f["lines"] = res.get("page_count", 0)
             parsed[rel] = res
-        elif lang == "image":
-            card_res = character_card.parse_png_card(f["path"], rel)
+        elif lang in ("image", "audio", "video"):
+            card_res = character_card.parse_png_card(f["path"], rel) if lang == "image" else None
             if card_res is not None:
                 parsed[rel] = card_res
             else:
@@ -221,7 +285,7 @@ def _insert_file(conn: sqlite3.Connection, f: dict, parsed: dict, progress=lambd
     rel = f["rel"]
     is_image = f["language"] == "image"
     is_pdf = f["language"] == "pdf"
-    lines = 0 if is_image else int(f.get("lines", 0)) if is_pdf else f["text"].count("\n") + 1
+    lines = 0 if f["language"] in ("image", "audio", "video") else int(f.get("lines", 0)) if is_pdf else f["text"].count("\n") + 1
     cur = conn.execute("INSERT INTO files(rel_path, language, hash, mtime, lines) VALUES (?,?,?,?,?)",
                        (rel, f["language"], f["hash"], f["mtime"], lines))
     file_id = cur.lastrowid
@@ -415,21 +479,7 @@ def resolve(conn: sqlite3.Connection, root: Path | None = None) -> dict:
                 if k:
                     task_record_by_id[k].append(int(r["id"]))
 
-    def _ent_key(text: str) -> str:
-        return re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
-
-    entity_to_file: dict[str, int] = {}
-    if any(r["kind"] == "LINKS_TO" and r["qualifier"] == "entity" for r in refs):
-        for rel, fid in file_by_rel.items():
-            base = posixpath.basename(rel).lower()
-            if base in ("profile.md", "index.md", "readme.md") and "/" in rel:
-                k = _ent_key(posixpath.basename(posixpath.dirname(rel)))
-            elif not rel.lower().startswith("scenes/"):
-                k = _ent_key(posixpath.splitext(base)[0])
-            else:
-                continue
-            if len(k) >= 3 and k not in entity_to_file:
-                entity_to_file[k] = fid
+    ent_lexicon = entity_linker.build_entity_lexicon(conn)
 
     root_posix = Path(root or config.REPO_ROOT).resolve().as_posix().rstrip("/").lower()
 
@@ -448,11 +498,14 @@ def resolve(conn: sqlite3.Connection, root: Path | None = None) -> dict:
 
     out: list[tuple] = []
     counts: dict[str, int] = defaultdict(int)
+    explicit_links: set[tuple[int, int]] = set()
 
     def emit(src, dst, kind, meta=""):
         if src != dst:
             out.append((src, dst, kind, meta))
             counts[kind] += 1
+            if kind == "LINKS_TO":
+                explicit_links.add((src, dst))
 
     # ---- module resolvers
     py_mod: dict[str, int] = {}
@@ -661,13 +714,9 @@ def resolve(conn: sqlite3.Connection, root: Path | None = None) -> dict:
                     for sid in hits[:config.MAX_AMBIGUOUS_TARGETS]:
                         emit(src, sid, "LINKS_TO", "section")
             elif r["qualifier"] == "entity":
-                raw_ent = r["target"]
-                t = entity_to_file.get(_ent_key(raw_ent))
-                if t is None and re.search(r"\s+-\s+|,", raw_ent):
-                    prefix = re.split(r"\s+-\s+|,", raw_ent, 1)[0]
-                    t = entity_to_file.get(_ent_key(prefix))
-                if t is not None and t != src_file:
-                    emit(src, file_node[t], "LINKS_TO", "entity")
+                for t in entity_linker.resolve_entity_name(r["target"], ent_lexicon):
+                    if t != src_file and t in file_node:
+                        emit(src, file_node[t], "LINKS_TO", "entity")
             else:
                 raw_t = r["target"]
                 if raw_t.lower().startswith("file://"):
@@ -693,6 +742,17 @@ def resolve(conn: sqlite3.Connection, root: Path | None = None) -> dict:
             else:
                 for c in record_by_file.get(src_file, {}).get(key, [])[:config.MAX_AMBIGUOUS_TARGETS]:
                     emit(src, c, "CONNECTS_TO", qual)
+
+    if not ent_lexicon.is_empty:
+        mention_edges = entity_linker.scan_prose_mentions(
+            conn,
+            ent_lexicon,
+            explicit_links=explicit_links,
+            file_node_by_file=file_node,
+        )
+        if mention_edges:
+            out.extend(mention_edges)
+            counts["MENTIONS"] += len(mention_edges)
 
     conn.executemany("INSERT OR IGNORE INTO edges(source_id, target_id, kind, meta) VALUES (?,?,?,?)", out)
     return dict(counts)
@@ -734,7 +794,7 @@ def index(conn: sqlite3.Connection, root: Path | None = None, force: bool = Fals
 
     def _read_one(f: dict) -> tuple[dict, str | None]:
         """Return (file, None) or (file, skip-reason)."""
-        if f["language"] in ("image", "pdf"):
+        if f["language"] in ("image", "audio", "video", "pdf"):
             try:
                 raw = f["path"].read_bytes()
             except OSError:
@@ -776,6 +836,7 @@ def index(conn: sqlite3.Connection, root: Path | None = None, force: bool = Fals
         t_parse = time.time()
         progress(f"[index] parsing {len(changed)} changed file(s) ...")
         parsed, problems = _parse_files(changed, progress)
+        t_store = time.time()
         for i, f in enumerate(changed, 1):
             t_f0 = time.time()
             prev = existing.get(f["rel"])
@@ -788,9 +849,13 @@ def index(conn: sqlite3.Connection, root: Path | None = None, force: bool = Fals
                 db.delete_file(conn, prev["id"])
             _insert_file(conn, f, p_res, progress=progress)
             f.pop("text", None)
+            if i % STORE_COMMIT_BATCH == 0:
+                conn.commit()
+                progress(f"  [checkpoint] committed {i}/{len(changed)} files to DB")
             dt_ms = (time.time() - t_f0) * 1000.0
-            rate = i / max(time.time() - t_parse, 1e-6)
+            rate = i / max(time.time() - t_store, 1e-6)
             progress(f"  [store {i}/{len(changed)}] {f['rel']} ({f['language']}, {n_nodes} nodes, {n_refs} refs, {dt_ms:.0f}ms, {rate:.1f} files/s)")
+        conn.commit()
         progress(f"parsed and stored {len(changed)} files in {time.time() - t_parse:.2f}s")
 
     counts = {}
@@ -855,12 +920,14 @@ def _resolve_links_for_files(
                 touched_keys.add(h1_key)
 
     placeholders = ",".join("?" * len(touched_file_ids))
-    # Remove stale outgoing LINKS_TO edges from touched files (new nodes have none yet, but safe if re-called).
+    # Remove stale outgoing LINKS_TO and MENTIONS edges from touched files.
     conn.execute(
-        f"DELETE FROM edges WHERE kind = 'LINKS_TO' AND source_id IN "
+        f"DELETE FROM edges WHERE kind IN ('LINKS_TO', 'MENTIONS') AND source_id IN "
         f"(SELECT id FROM nodes WHERE file_id IN ({placeholders}))",
         touched_file_ids,
     )
+
+    ent_lexicon = entity_linker.build_entity_lexicon(conn)
 
     # Fetch outgoing LINKS_TO refs from touched files AND incoming wiki/path refs matching touched stems/titles.
     out_refs = conn.execute(
@@ -886,6 +953,7 @@ def _resolve_links_for_files(
                 in_refs.append(r)
 
     edges_out: list[tuple] = []
+    explicit_links: set[tuple[int, int]] = set()
     for r in list(out_refs) + in_refs:
         src = int(r["source_id"])
         src_file = int(r["src_file"])
@@ -902,6 +970,13 @@ def _resolve_links_for_files(
                 dst = file_node.get(h)
                 if dst and dst != src:
                     edges_out.append((src, dst, "LINKS_TO", edge_meta))
+                    explicit_links.add((src, dst))
+        elif qual == "entity":
+            for t in entity_linker.resolve_entity_name(r["target"] or "", ent_lexicon):
+                dst = file_node.get(t)
+                if dst and t != src_file and dst != src:
+                    edges_out.append((src, dst, "LINKS_TO", "entity"))
+                    explicit_links.add((src, dst))
         elif qual == "path":
             raw_t = (r["target"] or "").strip()
             src_rel = rel_by_file.get(src_file, "")
@@ -910,14 +985,33 @@ def _resolve_links_for_files(
                 sibling = posixpath.normpath(posixpath.join(posixpath.dirname(src_rel), raw_t))
                 t = file_by_rel.get(sibling)
             if t is not None and t in file_node and file_node[t] != src:
-                edges_out.append((src, file_node[t], "LINKS_TO", ""))
+                dst = file_node[t]
+                edges_out.append((src, dst, "LINKS_TO", ""))
+                explicit_links.add((src, dst))
+
+    links_count = len(edges_out)
+    mentions_count = 0
+    if not ent_lexicon.is_empty:
+        mention_edges = entity_linker.scan_prose_mentions(
+            conn,
+            ent_lexicon,
+            file_ids=touched_file_ids,
+            explicit_links=explicit_links,
+            file_node_by_file=file_node,
+        )
+        if mention_edges:
+            edges_out.extend(mention_edges)
+            mentions_count = len(mention_edges)
 
     if edges_out:
         conn.executemany(
             "INSERT OR IGNORE INTO edges(source_id, target_id, kind, meta) VALUES (?,?,?,?)",
             edges_out,
         )
-    return {"LINKS_TO": len(edges_out)}
+    result = {"LINKS_TO": links_count}
+    if mentions_count:
+        result["MENTIONS"] = mentions_count
+    return result
 
 
 def index_files(
@@ -932,6 +1026,7 @@ def index_files(
     """Incrementally re-index (or remove) specific repo-relative files without walking the full workspace."""
     t0 = time.perf_counter()
     root_path = Path(root).expanduser().resolve()
+    ignore = _load_workspace_ignore(root_path)
     owns_conn = conn is None
     if conn is None:
         target_db = Path(db_path) if db_path is not None else (root_path / ".codesearch" / "codesearch.db")
@@ -957,7 +1052,12 @@ def index_files(
                 problems.append(f"{rel}: path outside repository root")
                 continue
             existing_row = conn.execute("SELECT id FROM files WHERE rel_path = ?", (rel,)).fetchone()
-            if not fp.is_file():
+            # A negation for a child cannot reopen an ignored parent directory.
+            ignored = ignore.patterns and (
+                ignore.match_file(rel)
+                or any(ignore.match_file(f"{parent.as_posix()}/") for parent in Path(rel).parents if parent != Path("."))
+            )
+            if ignored or not fp.is_file():
                 if existing_row is not None:
                     db.delete_file(conn, int(existing_row["id"]))
                     removed.append(rel)
@@ -968,7 +1068,7 @@ def index_files(
                 problems.append(f"{rel}: unsupported extension {ext!r}")
                 continue
             st = fp.stat()
-            if lang in ("image", "pdf"):
+            if lang in ("image", "audio", "video", "pdf"):
                 raw_bytes = fp.read_bytes()
                 f_rec = {"path": fp, "rel": rel, "language": lang, "mtime": st.st_mtime,
                          "text": "", "hash": _hash_bytes(raw_bytes)}

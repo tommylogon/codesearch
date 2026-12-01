@@ -110,8 +110,16 @@ def connected_from(conn, node_id: int) -> list[dict]:
     return _edge_briefs(conn, node_id, "CONNECTS_TO", "in")
 
 
+def mentions(conn, node_id: int) -> list[dict]:
+    return _edge_briefs(conn, node_id, "MENTIONS", "out")
+
+
+def mentioned_in(conn, node_id: int) -> list[dict]:
+    return _edge_briefs(conn, node_id, "MENTIONS", "in")
+
+
 def references(conn, node_id: int) -> list[dict]:
-    """Who touches this variable, section, or file, with read/write or link mode."""
+    """Who touches this variable, section, or file, with read/write, link, or mention mode."""
     out = []
     for r in _edge_rows(conn, node_id, "REFERENCES", "in"):
         d = _brief(r)
@@ -120,6 +128,12 @@ def references(conn, node_id: int) -> list[dict]:
     for r in _edge_rows(conn, node_id, "LINKS_TO", "in"):
         d = _brief(r)
         d["mode"] = "LINKS_TO"
+        out.append(d)
+    for r in _edge_rows(conn, node_id, "MENTIONS", "in"):
+        d = _brief(r)
+        d["mode"] = "MENTIONS"
+        if r["meta"]:
+            d["match_kind"] = r["meta"]
         out.append(d)
     return out
 
@@ -154,6 +168,7 @@ def summary(conn, node_id: int, limit: int = 6) -> dict:
         ("inherits", "INHERITS", out_by_kind), ("inherited_by", "INHERITS", in_by_kind),
         ("imports", "IMPORTS", out_by_kind), ("imported_by", "IMPORTS", in_by_kind),
         ("links_to", "LINKS_TO", out_by_kind), ("linked_from", "LINKS_TO", in_by_kind),
+        ("mentions", "MENTIONS", out_by_kind), ("mentioned_in", "MENTIONS", in_by_kind),
         ("connects_to", "CONNECTS_TO", out_by_kind), ("connected_from", "CONNECTS_TO", in_by_kind),
     ):
         rows = bucket.get(kind)

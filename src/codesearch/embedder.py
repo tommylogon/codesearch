@@ -355,7 +355,24 @@ def _post_images(
     req_timeout = timeout or config.IMAGE_TIMEOUT
     for attempt in range(max(1, int(max_attempts))):
         t0 = time.perf_counter()
-        resp = sess.post(url, json={"model": config.IMAGE_EMBED_MODEL, "input": items}, timeout=req_timeout)
+        inputs = items
+        if config.IMAGE_EMBED_PROTOCOL == "llama.cpp" and any(not isinstance(item, str) for item in items):
+            props_url = url.removesuffix("/v1/embeddings") + "/props"
+            props = sess.get(props_url, timeout=req_timeout)
+            props.raise_for_status()
+            marker = props.json().get("media_marker")
+            if not isinstance(marker, str) or not marker:
+                raise RuntimeError("llama.cpp /props did not provide a media marker")
+            inputs = [
+                item if isinstance(item, str) else {
+                    "prompt_string": marker,
+                    "multimodal_data": [item["image_url"]["url"].split(",", 1)[1]],
+                }
+                for item in items
+            ]
+        model = (config.IMAGE_EMBED_REQUEST_MODEL if config.IMAGE_EMBED_PROTOCOL == "llama.cpp"
+                 else config.IMAGE_EMBED_MODEL)
+        resp = sess.post(url, json={"model": model, "input": inputs}, timeout=req_timeout)
         dt_ms = (time.perf_counter() - t0) * 1000.0
         if resp.status_code == 200:
             body = resp.json()
@@ -461,7 +478,9 @@ def preflight(endpoint: str | None = None, model: str | None = None, *, timeout:
 
 
 def preflight_images() -> None:
-    preflight(config.IMAGE_EMBED_ENDPOINT, config.IMAGE_EMBED_MODEL)
+    model = (config.IMAGE_EMBED_REQUEST_MODEL if config.IMAGE_EMBED_PROTOCOL == "llama.cpp"
+             else config.IMAGE_EMBED_MODEL)
+    preflight(config.IMAGE_EMBED_ENDPOINT, model)
 
 
 def _path_tier(rel_path: str) -> int:
@@ -547,7 +566,7 @@ def embed_file_ids(
 
 
 def build(conn: sqlite3.Connection, progress=_default_progress, limit: int | None = None,
-          path_prefix: str | None = None, images: bool = True) -> dict:
+          path_prefix: str | None = None, images: bool = True, *, root: Path | None = None) -> dict:
     """Compute node_parts for target nodes and embed any hash not already cached."""
     prefix = path_prefix.replace("\\", "/").rstrip("/") if path_prefix else None
     if prefix:
@@ -654,7 +673,7 @@ def build(conn: sqlite3.Connection, progress=_default_progress, limit: int | Non
         out["context_limit_error"] = context_error
         return out
     if images:
-        out.update(_build_images(conn, progress, limit, prefix))
+        out.update(_build_images(conn, progress, limit, prefix, root=root))
     packed = pack_vectors(conn, progress=progress)
     if packed:
         out["packed"] = packed
@@ -662,12 +681,15 @@ def build(conn: sqlite3.Connection, progress=_default_progress, limit: int | Non
 
 
 def _build_images(conn: sqlite3.Connection, progress, limit: int | None,
-                  prefix: str | None) -> dict:
+                  prefix: str | None, *, root: Path | None = None) -> dict:
     """Embed the pixels of every indexed image node. Failures are reported, never fatal:
     a missing sidecar must not stop the text indexes from being built."""
+    root = root if root is not None else config.REPO_ROOT
+    languages = ("image", "audio", "video") if config.IMAGE_EMBED_PROTOCOL == "llama.cpp" else ("image",)
+    placeholders_sql = ", ".join("?" for _ in languages)
     sql = ("SELECT n.id, f.rel_path, f.hash FROM nodes n JOIN files f ON f.id = n.file_id "
-           "WHERE n.kind = 'file' AND f.language = 'image'")
-    params: list = []
+           f"WHERE n.kind = 'file' AND f.language IN ({placeholders_sql})")
+    params: list = list(languages)
     if prefix:
         sql += " AND (f.rel_path = ? OR f.rel_path LIKE ?)"
         params += [prefix, prefix + "/%"]
@@ -699,7 +721,7 @@ def _build_images(conn: sqlite3.Connection, progress, limit: int | None,
     placeholders: list[str] = []
     real: list[tuple[int, str]] = []
     for h, rel in todo:
-        if _is_placeholder(config.REPO_ROOT / rel):
+        if _is_placeholder(root / rel):
             placeholders.append(rel)
         else:
             real.append((h, rel))
@@ -721,7 +743,7 @@ def _build_images(conn: sqlite3.Connection, progress, limit: int | None,
     failures: list[dict] = []
     chunks = [real[i:i + config.IMAGE_BATCH] for i in range(0, len(real), config.IMAGE_BATCH)]
     for n, chunk in enumerate(chunks, 1):
-        paths = [config.REPO_ROOT / rel for _, rel in chunk]
+        paths = [root / rel for _, rel in chunk]
         vecs, errors = _embed_chunk(paths)
         failures.extend(errors)
         store = [(config.IMAGE_PART, chunk[i][0], config.IMAGE_EMBED_MODEL, int(v.shape[0]), v.tobytes())

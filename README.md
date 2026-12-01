@@ -13,7 +13,7 @@
 ## Core Vision & Pillars
 
 1. **Natural grain over fixed windows:** The retrieval unit matches what the artifact actually is (a function, method, class, Markdown heading, JSON record, PDF section/page leaf, or image), never an arbitrary sliding window that slices code or narrative mid-thought.
-2. **One graph, every medium:** Source code, documentation, configs, tabular datasets, multi-thousand-page PDFs, transcripts, and images live in the same SQLite graph with typed edges (`DEFINES`, `CALLS`, `REFERENCES`, `IMPORTS`, `INHERITS`, `ANNOTATES`, `CONNECTS_TO`, `LINKS_TO`). Design docs link straight to implementations; tables of contents link to chapters.
+2. **One graph, every medium:** Source code, documentation, configs, tabular datasets, multi-thousand-page PDFs, transcripts, and images live in the same SQLite graph with typed edges (`DEFINES`, `CALLS`, `REFERENCES`, `IMPORTS`, `INHERITS`, `ANNOTATES`, `CONNECTS_TO`, `LINKS_TO`, `MENTIONS`). Design docs link straight to implementations; tables of contents link to chapters; story scenes link to canonical character and lore dossiers.
 3. **Separate spaces, fused ranks:** Path/filename, symbol names, code signatures/bodies, prose/comments, and visual pixels each stay in their own vector space instead of blending into one muddled embedding. Native SQLite FTS5 BM25 and per-space cosine similarities meet through Reciprocal Rank Fusion (RRF).
 4. **An index an agent can audit:** Search results return their receipts (`keyword` vs `vec:*` ranks, matching lines/pages, and 1-hop graph neighbors) so a model can inspect *why* something surfaced rather than trusting an opaque similarity score.
 5. **Honest fidelity and no silent loss:** Each file format is decoded as deeply as its structure honestly supports. Stored node text is preserved without arbitrary slicing, parser depth/size bounds surface openly, and large documents like long PDFs expose bounded page windows instead of dumping megabytes into an agent context.
@@ -23,14 +23,14 @@
 ### Scope & Honest Boundaries
 
 - **What it is:** A single-file local structural graph, hybrid retrieval engine, and optional Obsidian-compatible local agentic memory vault (plus an optional local embedder sidecar via LM Studio, Ollama, or standalone `llama-server`).
-- **What it is not:** A cloud-hosted vector service or a distributed GraphRAG cluster. Cross-document prose links rely on explicit structure (PDF bookmarks/TOC entries, headings, anchors, TaskWeave JSON relations, and Obsidian `[[wikilinks]]` / typed relation bullets) rather than free-form NLP inference over arbitrary sentences.
+- **What it is not:** A cloud-hosted vector service or a distributed GraphRAG cluster. Explicit cross-document links (`LINKS_TO`) rely on author structure (PDF bookmarks/TOC entries, headings, anchors, TaskWeave JSON relations, and Obsidian `[[wikilinks]]` / typed relation bullets). For prose and lore vaults (`characters/`, `wiki/`, `places/`, or notes with entity YAML frontmatter), `codesearch` adds a strictly closed-vocabulary, zero-LLM `MENTIONS` pass over known dossiers and `aliases:` (never open-ended NLP entity hallucination, and 0 ms skip on pure codebases).
 - **Read-only by default:** Source code and lore indexes are strictly read-only. Agent write tools (`write_memory`, `supersede_memory`) only operate on indexes explicitly opted in with `codesearch registry add <path> --name <alias> --writable`.
 
 ---
 
 ## Supported File Formats
 
-> For a deep technical breakdown of how each extension is parsed, graphed, and routed across the 4+1 vector spaces, see [INDEXING_PIPELINE.md](INDEXING_PIPELINE.md). For full command and tool references, see [CLI.md](CLI.md) and [MCP.md](MCP.md).
+> For a deep technical breakdown of how each extension is parsed, graphed, and routed across the 4+1 vector spaces, see [INDEXING_PIPELINE.md](INDEXING_PIPELINE.md). For full command and tool references, see [CLI.md](CLI.md) and [MCP.md](MCP.md). For agent lifecycle hooks and dynamic per-project/story memory vaults, see [HOOKS.md](HOOKS.md).
 
 `codesearch` extracts honest structure from source code, documents, structured data, transcripts, and images out of the box:
 
@@ -247,7 +247,10 @@ Add to your MCP config (`~/.gemini/antigravity/mcp_config.json`) with `CODESEARC
 }
 ```
 
-Every MCP query/graph/code call requires an explicit `index` (call `list_indexes()` first to inspect registered indexes).
+Call `list_indexes()` first to inspect registered aliases. `search_code` accepts an optional `index` (omit it to search across all registered indexes, e.g. when a project imports a sibling package from another workspace); all graph, file-reading, and memory vault tools require an explicit `index`.
+
+> **Exact Lookup & Absence Checks (no need to drop to `rg`):**
+> For exact identifier lookups or proving a term is absent from indexed files, use `search_code(index=..., query="", should_terms=["termA", "termB"], strict=true)`. Put synonym lists in `should_terms` (not `query`), and omit `kind` for a full sweep that includes comments and docs. Gitignored/unindexed folders are excluded from the index.
 
 ---
 
@@ -324,6 +327,7 @@ codesearch-mcp
 │   ├── db.py             # SQLite FTS5 schema, graph store, vector cache
 │   ├── diag.py           # Rotating diagnostics and live stall watchdog
 │   ├── indexer.py        # Incremental file scanner and AST/structure dispatcher
+│   ├── entity_linker.py  # Closed-vocabulary word-token Trie MENTIONS linker for prose/lore vaults
 │   ├── embedder.py       # Multi-part text + multimodal image vector builder & packs
 │   ├── embed_server.py   # Managed local llama-server embedding runner
 │   ├── search.py         # Multi-field BM25 + cosine vector fusion (RRF)

@@ -1,0 +1,75 @@
+{
+  "schema_version": 1,
+  "id": "task-34",
+  "kind": "task",
+  "number": 34,
+  "title": "Integrate reconciliation into remember",
+  "status": "cancelled",
+  "priority": "medium",
+  "area": "memory",
+  "tags": [
+    "memory",
+    "maintenance"
+  ],
+  "created": "2026-12-01",
+  "updated": "2026-12-01",
+  "horizon": "next",
+  "effort": "",
+  "goal": "",
+  "relations": {
+    "blocks": [],
+    "blocked_by": [],
+    "depends_on": [],
+    "related": [],
+    "parent": null,
+    "children": [],
+    "supersedes": [],
+    "superseded_by": [],
+    "invalidates": [],
+    "invalidated_by": []
+  },
+  "sections": {
+    "what": "Show scoped existing memory candidates before creating a note.",
+    "why": "Exact write deduplication cannot help callers choose among related notes.",
+    "how": "Locate the remember entry point and offer append, create, and explicit replacement based on existing CodeSearch tools.",
+    "verify": "Run python -m pytest tests/test_memory_mcp.py -q and exercise the acceptance cases against a temporary vault.",
+    "acceptance": [
+      {
+        "text": "A selected match can be reused or appended.",
+        "done": false
+      },
+      {
+        "text": "An explicit replacement preserves the old note and links both records.",
+        "done": false
+      }
+    ],
+    "files": [
+      "src/codesearch/memory.py",
+      "src/codesearch/mcp_server.py",
+      "tests/test_memory_mcp.py",
+      "MCP.md"
+    ],
+    "custom": {
+      "predicted_outcome": "A selected match can be reused or appended.",
+      "observed_outcome": "Pending implementation and verification.",
+      "provenance": "Follow-up to CodeSearch memory maintenance, 2026-12-01."
+    }
+  },
+  "links": {
+    "wiki": [],
+    "docs": [],
+    "commits": [],
+    "urls": []
+  },
+  "evidence": [],
+  "invalidation": null,
+  "extra": {},
+  "history": [
+    {
+      "from": "todo",
+      "to": "cancelled",
+      "at": "2026-11-30T23:42:15Z",
+      "reason": "Duplicate of task-33, which tracks the remember reconciliation workflow."
+    }
+  ]
+}

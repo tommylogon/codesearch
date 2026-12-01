@@ -1,0 +1,87 @@
+{
+  "schema_version": 1,
+  "id": "task-26",
+  "kind": "task",
+  "number": 26,
+  "title": "Search all CodeSearch indexes with one multimodal Gemma query",
+  "status": "todo",
+  "priority": "medium",
+  "area": "",
+  "tags": [
+    "embeddings",
+    "multimodal",
+    "llama-cpp"
+  ],
+  "created": "2026-11-30",
+  "updated": "2026-11-30",
+  "horizon": "",
+  "effort": "",
+  "goal": "",
+  "relations": {
+    "blocks": [],
+    "blocked_by": [],
+    "depends_on": [],
+    "related": [
+      "task-27"
+    ],
+    "parent": null,
+    "children": [],
+    "supersedes": [],
+    "superseded_by": [],
+    "invalidates": [],
+    "invalidated_by": []
+  },
+  "sections": {
+    "what": "Provide a single MCP query that searches every registered CodeSearch index by default and combines keyword and semantic matches across text, code, documents, images, audio, and video. Use one local llama.cpp Gemma endpoint and model alias for embeddings, including the E:\\AI index.",
+    "why": "Make the E:\\AI wiki, workflows, model inventory and generation examples searchable alongside the images and audio they describe. Keep index content local.",
+    "how": "Fan out one query across registered indexes, reuse the compatible Gemma query vector, and fuse keyword and semantic ranks across indexes and modalities. Include index, path, and page or time range when available. Report failed indexes and missing semantic coverage in the response. Preserve explicitly scoped searches. Reuse string batches for text. Send independent content objects containing image_url, input_audio, or input_video as supported by the confirmed llama.cpp server. Add audio and video discovery, indexing, modality coverage, and search. Use extracted text for supported documents and render scanned PDF pages for visual indexing. Use available filenames, metadata, captions, and transcripts for media keyword matching. Pass each selected index root through MCP refresh to media resolution. Preserve existing sidecar support and isolate incompatible vector caches. Coordinate with Antigravity for the endpoint, alias, and successful sample requests before changing live settings. Raise integration blockers with the user before choosing a workaround.",
+    "verify": "Use fixtures across at least two registered indexes with keyword-only and semantic-only hits. In a single MCP query, verify text/document and cross-modal image/audio/video retrieval, source attribution, and unified ranking. Check partial index failures and explicit scope. Refresh ai from an MCP launched outside E:\\AI and verify counts and modality coverage after the Antigravity server handoff.",
+    "acceptance": [
+      {
+        "text": "One MCP query without an index filter searches all registered indexes and returns a unified ranking with source index and path on each hit.",
+        "done": false
+      },
+      {
+        "text": "One query can find text, code, documents, images, audio, and video using keyword and semantic evidence. Media keywords use available filenames, metadata, captions, or transcripts.",
+        "done": false
+      },
+      {
+        "text": "A local llama.cpp endpoint and one Gemma alias produce text and media embeddings. A text query ranks relevant image, audio, and video above unrelated controls.",
+        "done": false
+      },
+      {
+        "text": "Unavailable indexes or missing modality embeddings are reported in the same response, and explicitly scoped queries still work.",
+        "done": false
+      },
+      {
+        "text": "Refreshing ai resolves media under E:\\AI even when the MCP starts elsewhere. Wiki, workflows, model inventory, and generation examples are searchable.",
+        "done": false
+      },
+      {
+        "text": "Document text and rendered scanned PDF pages are searchable when enabled. Existing sidecar setups still work and incompatible caches remain isolated.",
+        "done": false
+      }
+    ],
+    "files": [
+      "src/codesearch/config.py",
+      "src/codesearch/embedder.py",
+      "src/codesearch/indexer.py",
+      "src/codesearch/search.py",
+      "src/codesearch/mcp_server.py",
+      "src/codesearch/parsers/pdf_parser.py"
+    ],
+    "custom": {}
+  },
+  "links": {
+    "wiki": [],
+    "docs": [],
+    "commits": [],
+    "urls": []
+  },
+  "evidence": [
+    "User-reported llama.cpp handoff on E:\\AI\\llama.cpp: embeddinggemma-2-BF16.gguf with mmproj-embeddinggemma-2-BF16.gguf returned finite, normalized 768-dimensional embeddings for text, PNG, and MP3. Matching screenshot text/image cosine was 0.6837. GET /props exposes a per-launch media_marker. POST /v1/embeddings accepted input entries with prompt_string set to that marker and multimodal_data set to a list containing the base64 media. Video capability was reported by the server and still needs an embedding smoke test. The running endpoint URL and model alias were not supplied.",
+    "After restarting llama.cpp with two 8,192-token slots, CodeSearch scratch indexing produced 768-dimensional embeddings for text, PNG, MP3, and MP4 with zero media failures. A matching text query returned input_options.png with a vec:image hit. The 76-test CodeSearch suite passed, including one MCP query returning hits from two registered indexes and explicit index isolation. Codex MCP settings now point to embeddinggemma-2 on 127.0.0.1:1235, pending activation in the current session and a live ai refresh. Scanned PDF page image indexing and full audio/video relevance tests remain open."
+  ],
+  "invalidation": null,
+  "extra": {}
+}

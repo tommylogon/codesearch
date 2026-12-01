@@ -1,0 +1,88 @@
+{
+  "schema_version": 1,
+  "id": "task-36",
+  "kind": "task",
+  "number": 36,
+  "title": "Add selective pruning for stale memories",
+  "status": "done",
+  "priority": "medium",
+  "area": "memory",
+  "tags": [
+    "memory",
+    "maintenance"
+  ],
+  "created": "2026-12-01",
+  "updated": "2026-12-01",
+  "horizon": "next",
+  "effort": "",
+  "goal": "",
+  "relations": {
+    "blocks": [],
+    "blocked_by": [],
+    "depends_on": [],
+    "related": [],
+    "parent": null,
+    "children": [],
+    "supersedes": [],
+    "superseded_by": [],
+    "invalidates": [],
+    "invalidated_by": []
+  },
+  "sections": {
+    "what": "Review stale notes and retire an explicit selection.",
+    "why": "The current tool retires one note at a time and age alone does not establish obsolescence.",
+    "how": "Show lifecycle context, revalidate reviewed candidates before applying, and preserve Markdown and replacement links.",
+    "verify": "Run python -m pytest tests/test_memory_mcp.py -q and exercise the acceptance cases against a temporary vault.",
+    "acceptance": [
+      {
+        "text": "Age alone never causes retirement.",
+        "done": true
+      },
+      {
+        "text": "Changed notes are flagged for review.",
+        "done": true
+      },
+      {
+        "text": "Selected notes leave default recall and remain available in history.",
+        "done": true
+      }
+    ],
+    "files": [
+      "src/codesearch/memory.py",
+      "src/codesearch/mcp_server.py",
+      "tests/test_memory_mcp.py",
+      "MCP.md"
+    ],
+    "custom": {
+      "predicted_outcome": "Age alone never causes retirement.",
+      "observed_outcome": "Batch retirement applies only explicit reviewed versions and preserves note history and optional replacement links.",
+      "provenance": "Follow-up to CodeSearch memory maintenance, 2026-12-01."
+    }
+  },
+  "links": {
+    "wiki": [],
+    "docs": [],
+    "commits": [],
+    "urls": []
+  },
+  "evidence": [
+    "python -m pytest -q: 84 passed.",
+    "Temporary vault verified a changed item was rejected, another explicitly selected item retired, and retired content was available in history but absent from default recall."
+  ],
+  "invalidation": null,
+  "extra": {},
+  "history": [
+    {
+      "from": "todo",
+      "to": "inprogress",
+      "at": "2026-11-30T23:52:46Z",
+      "by": "pid-44136",
+      "reason": "Implement and verify memory maintenance follow-ups."
+    },
+    {
+      "from": "inprogress",
+      "to": "done",
+      "at": "2026-11-30T23:57:11Z"
+    }
+  ]
+}

@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import os
 import time
 from pathlib import Path
 
@@ -18,6 +19,75 @@ def _call_mcp(tool, *args, **kwargs):
     fn = getattr(tool, "fn", tool)
     res = fn(*args, **kwargs)
     return asyncio.run(res) if inspect.iscoroutine(res) else res
+
+
+def test_remember_and_selective_memory_maintenance(tmp_path, monkeypatch):
+    monkeypatch.setenv("CODESEARCH_REGISTRY", str(tmp_path / "indexes.json"))
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    registry.upsert_entry(vault, name="review-vault", writable=True)
+
+    def remember(title, **kwargs):
+        return _call_mcp(mcp_server.remember, "review-vault", title, embed=False, **kwargs)
+
+    def maintain(**kwargs):
+        return _call_mcp(mcp_server.maintain_memories, "review-vault", embed=False, **kwargs)
+
+    title = "Session cache policy"
+    assert remember(title)["candidates"] == []
+    original = remember(title, action="create", folder="auth",
+                        observations=["[decision] Enable shared session caching for gateway requests."])["path"]
+    distinct = remember(title, action="create", folder="auth",
+                        observations=["[decision] Disable shared session caching for gateway requests."])["path"]
+    paraphrase = remember("Gateway cache guidance", action="create", folder="auth",
+                          observations=["[idea] For gateway requests, enable shared session caching."])["path"]
+    other = remember(title, action="create", folder="billing",
+                     observations=["[decision] Archive merchant settlement statements."])["path"]
+    assert len({original, distinct, paraphrase, other}) == 4
+    assert remember(title, action="create", folder="auth",
+                    observations=["[decision] Disable shared session caching for gateway requests."])["path"] == distinct
+    assert {item["path"] for item in remember(title, folder="auth")["candidates"]} == {original, distinct}
+    assert remember(title, query="shared session caching for gateway requests", folder="auth")["candidates"]
+    assert remember(title, action="reuse", target=original)["path"] == original
+    assert remember(title, action="append", target=original,
+                    observations=["[finding] The gateway ships with cache metrics."])["path"] == original
+    assert "cache metrics" in (vault / original).read_text(encoding="utf-8")
+
+    past = time.time() - 10 * 86400
+    for path in (distinct, paraphrase):
+        os.utime(vault / path, (past, past))
+    before = {path: (vault / path).read_bytes() for path in (original, distinct, paraphrase, other)}
+    preview = maintain(folder="auth", stale_days=3, include_similar=True)
+    assert any(item["kind"] == "near_duplicate" and set(item["paths"]) == {original, paraphrase}
+               and len(item["evidence"]) == 2 for item in preview["similar"])
+    assert any(item["kind"] == "possible_conflict" and set(item["paths"]) == {original, distinct}
+               for item in preview["similar"])
+    assert all(other not in item["paths"] for item in preview["similar"])
+    assert before == {path: (vault / path).read_bytes() for path in before}
+    selections = {item["path"]: {"path": item["path"], "revision": item["revision"]}
+                  for item in preview["stale_candidates"]}
+    assert selections.keys() == {distinct, paraphrase}
+    (vault / distinct).write_bytes(before[distinct] + b"\nReviewed separately.\n")
+    os.utime(vault / distinct, (past, past))
+    batch = maintain(stale_days=3, retirements=[selections[distinct],
+                     {**selections[paraphrase], "replacement_path": original}])["retirements"]
+    assert "changed" in batch[0]["error"]
+    assert batch[1]["retired"] == paraphrase
+    assert "status: active" in (vault / distinct).read_text(encoding="utf-8")
+    assert "enable shared session caching" in (vault / paraphrase).read_text(encoding="utf-8")
+    recent = _call_mcp(mcp_server.recent_memories, "review-vault", days=30)
+    history = _call_mcp(mcp_server.recent_memories, "review-vault", days=30, include_superseded=True)
+    assert paraphrase not in {item["file"] for item in recent["memories"]}
+    assert paraphrase in {item["file"] for item in history["memories"]}
+
+    replacement = remember(title, action="replace", target=original,
+                           observations=["[decision] Use isolated node-local caches."])
+    assert replacement["superseded"]
+    assert replacement["new_path"] not in {original, distinct}
+    assert "status: superseded" in (vault / original).read_text(encoding="utf-8")
+    assert "superseded_by" in (vault / original).read_text(encoding="utf-8")
+    assert "supersedes" in (vault / replacement["new_path"]).read_text(encoding="utf-8")
+    assert "error" in remember(title, action="append", target=original)
 
 
 def test_registry_writable_flag_persistence_and_guard(tmp_path, monkeypatch):
@@ -258,6 +328,36 @@ def test_memory_mcp_write_supersede_build_context_and_recent_memories(tmp_path, 
         assert w2_app["written"] is True
         assert w2_app["path"] == w2["path"]
 
+        _call_mcp(mcp_server.write_memory, "mem", "Session Storage", filename=w2["path"],
+                  mode="append", observations=["[action] Add rotation cron."], embed=False)
+        assert (vault / w2["path"]).read_text(encoding="utf-8").count("Add rotation cron.") == 1
+
+        with monkeypatch.context() as later:
+            later.setattr(memory, "_today_iso", lambda: "2099-01-01")
+            repeated = _call_mcp(mcp_server.write_memory, "mem", "Auth Architecture", folder="decisions",
+                                 tags=["auth"], observations=["[decision] Use short-lived JWT tokens."], embed=False)
+        assert repeated["path"] == w1["path"]
+
+        duplicate = vault / "decisions" / "session-copy.md"
+        duplicate.write_text((vault / w2["path"]).read_text(encoding="utf-8"), encoding="utf-8")
+        past = time.time() - 3 * 86400
+        os.utime(duplicate, (past, past))
+        entry = registry.require_writable_index("mem")
+        indexer.index_files(vault, ["decisions/session-copy.md"], db_path=entry.db_path, embed=False)
+        preview = _call_mcp(mcp_server.maintain_memories, "mem", stale_days=2)
+        assert preview["duplicates"] == [[w2["path"], "decisions/session-copy.md"]]
+        assert preview["stale"] == ["decisions/session-copy.md"]
+        assert "status: active" in duplicate.read_text(encoding="utf-8")
+
+        for _ in range(2):
+            retired = _call_mcp(mcp_server.maintain_memories, "mem", retire_path="decisions/session-copy.md",
+                                replacement_path=w2["path"], embed=False)
+            assert retired["replacement"] == w2["path"]
+        assert "status: superseded" in duplicate.read_text(encoding="utf-8")
+        assert _call_mcp(mcp_server.maintain_memories, "mem")["duplicates"] == []
+        reconciled = _call_mcp(mcp_server.build_context, "mem", w2["path"], include_superseded=True)
+        assert "decisions/session-copy.md" in {note["file"] for note in reconciled["related"]}
+
         # Supersede Auth Architecture
         sup = _call_mcp(
             mcp_server.supersede_memory,
@@ -296,3 +396,98 @@ def test_memory_mcp_write_supersede_build_context_and_recent_memories(tmp_path, 
     finally:
         mcp_server.clear_caches()
         config.set_root(orig_root)
+
+
+def test_incremental_index_files_resolves_entity_refs_and_mentions(tmp_path):
+    vault = tmp_path / "story_vault"
+    (vault / "characters").mkdir(parents=True)
+    (vault / "scenes").mkdir(parents=True)
+    (vault / "characters" / "sammy_lopez.md").write_text("# Sammy Lopez\n\nSkater.\n", encoding="utf-8")
+    (vault / "characters" / "kyrie_johansen.md").write_text("# Kyrie Johansen\n\nSwimmer.\n", encoding="utf-8")
+    db_path = vault / ".codesearch" / "codesearch.db"
+
+    indexer.index_files(
+        vault,
+        ["characters/sammy_lopez.md", "characters/kyrie_johansen.md"],
+        db_path=db_path,
+        embed=False,
+    )
+
+    scene = vault / "scenes" / "ch01.md"
+    scene.write_text(
+        "# Locker Hall\n\n"
+        "**Characters Present:** Kyrie Johansen\n\n"
+        "Sammy waved from across the hallway.\n",
+        encoding="utf-8",
+    )
+    res1 = indexer.index_files(vault, ["scenes/ch01.md"], db_path=db_path, embed=False)
+    assert res1["edges"].get("LINKS_TO", 0) >= 1
+    assert res1["edges"].get("MENTIONS", 0) >= 1
+
+    conn = db.connect(db_path)
+    try:
+        links = {
+            (r["s"], r["t"], r["meta"])
+            for r in conn.execute(
+                "SELECT s.qualified_name AS s, t.qualified_name AS t, e.meta AS meta "
+                "FROM edges e JOIN nodes s ON s.id = e.source_id JOIN nodes t ON t.id = e.target_id "
+                "WHERE e.kind = 'LINKS_TO'"
+            )
+        }
+        mentions = {
+            (r["s"], r["t"], r["meta"])
+            for r in conn.execute(
+                "SELECT s.qualified_name AS s, t.qualified_name AS t, e.meta AS meta "
+                "FROM edges e JOIN nodes s ON s.id = e.source_id JOIN nodes t ON t.id = e.target_id "
+                "WHERE e.kind = 'MENTIONS'"
+            )
+        }
+        assert ("scenes/ch01.md::Locker Hall", "characters/kyrie_johansen.md", "entity") in links
+        assert ("scenes/ch01.md::Locker Hall", "characters/sammy_lopez.md", "first_name") in mentions
+    finally:
+        conn.close()
+
+    # Editing the scene to remove Sammy must drop the stale MENTIONS edge cleanly
+    scene.write_text("# Locker Hall\n\nThe hallway was completely empty.\n", encoding="utf-8")
+    indexer.index_files(vault, ["scenes/ch01.md"], db_path=db_path, embed=False)
+    conn = db.connect(db_path)
+    try:
+        cnt = conn.execute("SELECT COUNT(*) FROM edges WHERE kind = 'MENTIONS'").fetchone()[0]
+        assert cnt == 0
+    finally:
+        conn.close()
+
+
+def test_build_context_traverses_mentions_after_explicit_links(tmp_path):
+    vault = tmp_path / "mem_mentions"
+    (vault / "characters").mkdir(parents=True)
+    (vault / "notes").mkdir(parents=True)
+    (vault / "characters" / "sammy_lopez.md").write_text("# Sammy Lopez\n\nSkater.\n", encoding="utf-8")
+    (vault / "notes" / "explicit_link.md").write_text("# Explicit\n\n- relates_to [[sammy_lopez]]\n", encoding="utf-8")
+    (vault / "notes" / "prose_mention.md").write_text(
+        "# Unlinked Note\n\nSammy left her board by the porch.\n",
+        encoding="utf-8",
+    )
+    db_path = vault / ".codesearch" / "codesearch.db"
+    conn = db.connect(db_path)
+    try:
+        indexer.index(conn, root=vault)
+        ctx_with = memory.build_context(
+            conn, vault, target="characters/sammy_lopez.md", depth=1, include_mentions=True
+        )
+        rel_files_with = {r["file"] for r in ctx_with["related"]}
+        assert "notes/explicit_link.md" in rel_files_with
+        assert "notes/prose_mention.md" in rel_files_with
+        # Explicit LINKS_TO triple appears before inferred MENTIONS triple
+        rels = [t["relation"] for t in ctx_with["relations"]]
+        assert "relates_to" in rels and "mentions" in rels
+        assert rels.index("relates_to") < rels.index("mentions")
+
+        ctx_without = memory.build_context(
+            conn, vault, target="characters/sammy_lopez.md", depth=1, include_mentions=False
+        )
+        rel_files_without = {r["file"] for r in ctx_without["related"]}
+        assert "notes/explicit_link.md" in rel_files_without
+        assert "notes/prose_mention.md" not in rel_files_without
+    finally:
+        conn.close()

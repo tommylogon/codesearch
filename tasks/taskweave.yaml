@@ -51,17 +51,23 @@ fields:
 sections:
   required:
   - what
-  - acceptance
-  optional:
   - why
   - how
   - verify
+  - acceptance
   - files
-  custom: []
+  - predicted_outcome
+  - observed_outcome
+  - provenance
+  optional: []
+  custom:
+  - predicted_outcome
+  - observed_outcome
+  - provenance
 rules:
   no_stubs: true
-  require_acceptance_for_done: false
-  require_evidence_for_done: false
+  require_acceptance_for_done: true
+  require_evidence_for_done: true
   require_wiki: false
   require_browser_ui: false
   require_valid_relations: true

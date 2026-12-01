@@ -68,6 +68,10 @@ def _post_rerank(
     raise last_exc
 
 
+_RERANK_DOWN_UNTIL: dict[str, float] = {}
+_RERANK_COOLDOWN_SECONDS = 60.0
+
+
 def rerank_candidates(
     query: str,
     documents: list[str],
@@ -92,6 +96,10 @@ def rerank_candidates(
     if not ep:
         return [], {"used": False, "error": "no rerank endpoint configured", "ms": 0.0}
 
+    now = time.monotonic()
+    if now < _RERANK_DOWN_UNTIL.get(ep, 0.0):
+        return [], {"used": False, "error": "reranker circuit open (offline cooldown)", "ms": 0.0}
+
     mdl = model if model is not None else config.RERANK_MODEL
     instr = instruction if instruction is not None else config.RERANK_INSTRUCTION
     formatted_query = format_qwen3_rerank_query(query, instr)
@@ -109,6 +117,7 @@ def rerank_candidates(
 
     try:
         data = _post_rerank(ep, payload, connect_timeout=max(0.1, c_to), read_timeout=max(0.2, r_to))
+        _RERANK_DOWN_UNTIL.pop(ep, None)
         raw_results = data.get("results") or []
         ranked: list[tuple[int, float]] = []
         seen: set[int] = set()
@@ -124,6 +133,7 @@ def rerank_candidates(
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         return ranked, {"used": True, "model": mdl, "ms": elapsed_ms, "returned": len(ranked)}
     except Exception as exc:
+        _RERANK_DOWN_UNTIL[ep] = time.monotonic() + _RERANK_COOLDOWN_SECONDS
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         _log.warning("RERANK_FALLBACK q=%r err=%s ms=%.1f", query[:80], exc, elapsed_ms)
         return [], {"used": False, "error": str(exc), "ms": elapsed_ms}

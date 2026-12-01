@@ -1,0 +1,112 @@
+{
+  "schema_version": 1,
+  "id": "task-28",
+  "kind": "task",
+  "number": 28,
+  "title": "Add closed-vocabulary heuristic entity linking (MENTIONS edges) for markdown prose and lore vaults",
+  "status": "done",
+  "priority": "high",
+  "area": "indexing-parsers",
+  "tags": [
+    "entity-linking",
+    "mentions",
+    "creative-writing",
+    "graph-engine",
+    "markdown",
+    "heuristics"
+  ],
+  "created": "2026-11-30",
+  "updated": "2026-12-01",
+  "horizon": "now",
+  "effort": "L",
+  "goal": "",
+  "relations": {
+    "blocks": [],
+    "blocked_by": [],
+    "depends_on": [],
+    "related": [
+      "task-12",
+      "task-25",
+      "task-19"
+    ],
+    "parent": null,
+    "children": [
+      "task-29",
+      "task-30",
+      "task-31",
+      "task-32"
+    ],
+    "supersedes": [],
+    "superseded_by": [],
+    "invalidates": [],
+    "invalidated_by": []
+  },
+  "sections": {
+    "what": "Add a fast, closed-vocabulary heuristic entity linker to codesearch that builds a canonical entity lexicon (from wiki/character dossiers, frontmatter titles/aliases, and H1 headings) and emits distinct MENTIONS edges from markdown/text prose sections in Phase 2 resolution (both full resolve() and incremental _resolve_links_for_files()).",
+    "why": "Currently codesearch only extracts entity links from three rigid metadata patterns in doc_structure.py:93-108 (Characters Present:, Location:, and - **Name:**), builds entity_to_file in indexer.py:485-496 from filename stems only (ignoring frontmatter title/aliases, H1 headings, and unambiguous first names while shadowing duplicate profile.md paths), and skips entity refs completely in incremental _resolve_links_for_files() (indexer.py:879-989). Scenes or memory notes that mention characters, places, or props in normal prose without [[wikilinks]] have zero graph edges connecting them to their canonical dossiers.",
+    "how": "1. Create src/codesearch/entity_linker.py (zero external dependencies) with two stages: (a) build_entity_lexicon(conn) collecting canonical entity targets from markdown files in entity-bearing folders (characters/, wiki/, lore/, world/, locations/, places/, factions/, items/, people/, entities/, or files with entity frontmatter type/aliases) while excluding meta/index files (*character index*, side_characters, README, AGENTS, _Index, etc.), indexing frontmatter title, frontmatter aliases (already parsed by md_parser.parse_frontmatter_meta), first H1, profile/index parent dir, and stem -> list[file_id]; plus deriving unambiguous single-word short names (e.g. first name 'Sammy' from 'Sammy Lopez') only when len >= 3, not in common-word stopset, and unique across entities. (b) Compile a pure-Python word-token Trie (longest-match, 1-5 tokens) with case-sensitive matching for single-word names and contextual signal tie-breaking (direct character verb/possessive adjacency borrowed from Lumiverse entity-extractor.ts) for names that collide with common capitalized words. 2. Wire into indexer.py: add 'MENTIONS' to RESOLVED_KINDS; run entity_linker during resolve() ONLY on markdown/text section and observation nodes (never code files or block nodes) when the lexicon is non-empty; skip self-links and pairs that already have an explicit LINKS_TO edge; upgrade entity_to_file resolution to also use the enriched lexicon (frontmatter title/aliases/H1) and stop shadowing duplicate profile paths; update _resolve_links_for_files() to resolve both qualifier='entity' refs and outgoing MENTIONS on touched files. 3. Wire into graph.py and mcp_server.py: add mentions()/mentioned_in(), include MENTIONS in references() (mode='MENTIONS') and summary() (mentions / mentioned_in capped at limit without crowding links_to), and allow kinds filter in neighborhood()/code_neighbors(). 4. Add unit and scale/hygiene tests in tests/test_codesearch_db.py covering aliases, unambiguous first names, ambiguous name rejection, stopword filtering, code-repo zero-overhead skip, and incremental index_files().",
+    "verify": "Run pytest tests/test_codesearch_db.py tests/test_codesearch_parsers.py tests/test_memory_mcp.py, then benchmark refresh_index on millwood and hogwarts to verify MENTIONS edge counts, precision (spot-check top entities), and indexing runtime.",
+    "acceptance": [
+      {
+        "text": "Closed-vocabulary entity lexicon builds from canonical entity files (frontmatter title and aliases, first H1 heading, profile.md/index.md parent folder, non-scene filename stem) without silently dropping duplicate entity paths like characters/jake_halloway.md vs characters/jake_halloway/profile.md.",
+        "done": true
+      },
+      {
+        "text": "Single-pass pure-Python word-token Trie matches multi-word canonical names and unambiguous capitalized single-word names/aliases in markdown/text prose sections in O(words) time, scaling cleanly to 25k-file indexes (e.g. hogwarts) with 0 ms overhead on pure codebases (never scanning code files or fenced code blocks).",
+        "done": true
+      },
+      {
+        "text": "Prose matches emit a distinct MENTIONS edge kind (added to RESOLVED_KINDS) rather than conflating with explicit author LINKS_TO edges, skip self-links and pairs already linked via explicit LINKS_TO, and apply stopword/common-word + optional contextual adjacency disambiguation (e.g. character verb/possessive check for ambiguous common-word names like May or Rose).",
+        "done": true
+      },
+      {
+        "text": "Incremental _resolve_links_for_files() resolves both qualifier='entity' refs and outgoing MENTIONS edges on touched markdown/text files so index_files() and write_memory() stay graph-consistent.",
+        "done": true
+      },
+      {
+        "text": "graph.py exposes mentions()/mentioned_in(), includes MENTIONS (mode='MENTIONS') in references() and summary(), and targeted pytest tests in tests/test_codesearch_db.py verify lexicon aliases, first-name ambiguity rejection, stopword hygiene, incremental linking, and zero-overhead skip on code-only repos.",
+        "done": true
+      }
+    ],
+    "files": [
+      "src/codesearch/entity_linker.py",
+      "src/codesearch/indexer.py",
+      "src/codesearch/graph.py",
+      "src/codesearch/mcp_server.py",
+      "src/codesearch/parsers/md_parser.py",
+      "tests/test_codesearch_db.py",
+      "CREATIVE_WRITING.md",
+      "INDEXING_PIPELINE.md"
+    ],
+    "custom": {
+      "observed_outcome": "Shipped full closed-vocabulary heuristic entity linking (MENTIONS edges) end-to-end across entity_linker.py, indexer.py, graph.py, mcp_server.py, memory.py, tests, and docs. 88/88 pytest passing, 0 ms prose scan on codebases (codesearch, viwo), 5,285 live MENTIONS on millwood (1.40s), and 240,966 clean MENTIONS benchmarked on 25k-file hogwarts.",
+      "predicted_outcome": "Unlinked scene prose and memory notes mentioning canonical characters, locations, or props automatically surface in find_references, code_neighbors, and search result summaries via distinct MENTIONS edges, with zero LLM cost, near-zero false positives, and O(words) indexing speed on 25k-file vaults.",
+      "provenance": "Audited src/codesearch/parsers/doc_structure.py:93-108, src/codesearch/parsers/md_parser.py:21-63, src/codesearch/indexer.py:482-496,727-734,879-989, src/codesearch/graph.py:97-225, and real millwood/hogwarts index layouts against Lumiverse entity-extractor.ts heuristics."
+    }
+  },
+  "links": {
+    "wiki": [],
+    "docs": [],
+    "commits": [],
+    "urls": []
+  },
+  "evidence": [
+    "All 4 child tasks completed: task-29 (entity_linker.py + 4-DB benchmark), task-30 (indexer.py resolve + incremental _resolve_links_for_files), task-31 (graph.py + mcp_server.py + memory.py build_context), task-32 (README/INDEXING_PIPELINE/CREATIVE_WRITING/MCP docs + full pytest 88/88 in 11.02s + live millwood resolve 1.40s / 5,285 MENTIONS)."
+  ],
+  "invalidation": null,
+  "extra": {},
+  "history": [
+    {
+      "from": "todo",
+      "to": "inprogress",
+      "at": "2026-12-01T13:23:09Z",
+      "by": "pid-12996"
+    },
+    {
+      "from": "inprogress",
+      "to": "done",
+      "at": "2026-12-01T13:23:25Z",
+      "reason": "All 4 child tasks (task-29..task-32) and all acceptance criteria verified and complete."
+    }
+  ]
+}

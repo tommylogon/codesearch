@@ -1,0 +1,105 @@
+{
+  "schema_version": 1,
+  "id": "task-30",
+  "kind": "task",
+  "number": 30,
+  "title": "Wire MENTIONS edges and enriched entity resolution into indexer.py (resolve and _resolve_links_for_files)",
+  "status": "done",
+  "priority": "high",
+  "area": "indexing-parsers",
+  "tags": [
+    "entity-linking",
+    "mentions",
+    "indexer",
+    "incremental"
+  ],
+  "created": "2026-11-30",
+  "updated": "2026-12-01",
+  "horizon": "now",
+  "effort": "M",
+  "goal": "",
+  "relations": {
+    "blocks": [
+      "task-31"
+    ],
+    "blocked_by": [
+      "task-29"
+    ],
+    "depends_on": [],
+    "related": [
+      "task-12",
+      "task-25"
+    ],
+    "parent": "task-28",
+    "children": [],
+    "supersedes": [],
+    "superseded_by": [],
+    "invalidates": [],
+    "invalidated_by": []
+  },
+  "sections": {
+    "what": "Wire src/codesearch/entity_linker.py into Phase 2 resolution in src/codesearch/indexer.py: add MENTIONS to RESOLVED_KINDS, upgrade entity_to_file to use the enriched lexicon, emit MENTIONS edges for markdown/text prose nodes, and bring incremental _resolve_links_for_files() to full parity for both entity refs and MENTIONS.",
+    "why": "Currently indexer.py:485-496 ignores frontmatter aliases and shadows duplicate profile.md paths, resolve() never scans prose bodies for known entities, and incremental _resolve_links_for_files() (indexer.py:879-989) drops qualifier='entity' refs completely.",
+    "how": "1. Add 'MENTIONS' to RESOLVED_KINDS at src/codesearch/indexer.py:25. 2. In resolve() (indexer.py:393-762), replace the stem-only entity_to_file dict (lines 485-496) with entity_linker.build_entity_lexicon(conn) so qualifier='entity' refs resolve frontmatter titles, aliases, H1s, and duplicate dossier paths (capped at MAX_AMBIGUOUS_TARGETS). 3. After emitting explicit LINKS_TO edges in resolve(), track explicit_links = {(src, dst)} and if the lexicon is non-empty, scan markdown/text section and observation nodes (kind IN ('section', 'observation') AND language IN ('markdown', 'text')) through the compiled Trie, emitting (src_node_id, file_node[dst_fid], 'MENTIONS', match_meta) while skipping self-links and (src, dst) pairs already in explicit_links. 4. In _resolve_links_for_files() (indexer.py:879-989), delete stale outgoing MENTIONS edges for touched_file_ids, add qualifier='entity' handling alongside wiki/wiki_rel/path, and run outgoing MENTIONS matching for touched markdown/text files so index_files() and write_memory() emit MENTIONS incrementally. 5. Add regression tests in tests/test_codesearch_db.py and tests/test_memory_mcp.py.",
+    "verify": "Run pytest tests/test_codesearch_db.py tests/test_memory_mcp.py and verify MENTIONS edges populate cleanly on both full index and incremental write_memory calls.",
+    "acceptance": [
+      {
+        "text": "'MENTIONS' is added to RESOLVED_KINDS in src/codesearch/indexer.py so full resolve() clears and rebuilds MENTIONS edges cleanly.",
+        "done": true
+      },
+      {
+        "text": "resolve() runs entity_linker on markdown/text section and observation nodes (never code files or block nodes) when the lexicon is non-empty, skipping self-links and pairs already connected by an explicit LINKS_TO edge, and incurring 0 ms overhead on code-only repos.",
+        "done": true
+      },
+      {
+        "text": "Existing qualifier='entity' resolution (indexer.py:485-496,727-734) uses the enriched lexicon (frontmatter title/aliases/H1 + list[file_id] without shadowing profile.md).",
+        "done": true
+      },
+      {
+        "text": "Incremental _resolve_links_for_files() (indexer.py:879-989) resolves both qualifier='entity' refs and outgoing MENTIONS edges on touched markdown/text files, deleting stale MENTIONS edges for touched files first so index_files() and write_memory() stay graph-consistent.",
+        "done": true
+      },
+      {
+        "text": "Tests in tests/test_codesearch_db.py and tests/test_memory_mcp.py verify full resolve(), incremental index_files(), explicit LINKS_TO precedence over MENTIONS, and zero MENTIONS edges on code-only repos.",
+        "done": true
+      }
+    ],
+    "files": [
+      "src/codesearch/indexer.py",
+      "src/codesearch/entity_linker.py",
+      "tests/test_codesearch_db.py",
+      "tests/test_memory_mcp.py"
+    ],
+    "custom": {
+      "observed_outcome": "Wired src/codesearch/entity_linker.py into src/codesearch/indexer.py: added MENTIONS to RESOLVED_KINDS, replaced stem-only entity_to_file with entity_linker.build_entity_lexicon + resolve_entity_name, wired scan_prose_mentions into resolve() and incremental _resolve_links_for_files() with explicit LINKS_TO deduplication and stale-edge deletion, and added full + incremental regression tests.",
+      "predicted_outcome": "Both full refresh_index and incremental index_files/write_memory emit clean MENTIONS edges and enriched entity LINKS_TO edges without touching code indexes or duplicating explicit links.",
+      "provenance": "Child 2 of task-28; verified against src/codesearch/indexer.py:25,485-496,727-734,879-989."
+    }
+  },
+  "links": {
+    "wiki": [],
+    "docs": [],
+    "commits": [],
+    "urls": []
+  },
+  "evidence": [
+    "pytest tests/test_entity_linker.py tests/test_memory_mcp.py tests/test_codesearch_parsers.py::test_markdown_story_entity_and_path_links tests/test_codesearch_db.py::test_indexer_resolve_emits_mentions_and_respects_explicit_links: 15 passed in 4.02s.",
+    "Verified RESOLVED_KINDS includes MENTIONS, resolve() skips explicit LINKS_TO pairs and emits 0 MENTIONS on code-only repos, enriched entity_linker.resolve_entity_name resolves frontmatter aliases and duplicate profile.md paths, and _resolve_links_for_files() resolves both qualifier='entity' and outgoing MENTIONS with stale-edge cleanup."
+  ],
+  "invalidation": null,
+  "extra": {},
+  "history": [
+    {
+      "from": "todo",
+      "to": "inprogress",
+      "at": "2026-12-01T13:12:49Z",
+      "by": "pid-12996"
+    },
+    {
+      "from": "inprogress",
+      "to": "done",
+      "at": "2026-12-01T13:15:12Z",
+      "reason": "All 5 acceptance criteria verified by 15/15 passing tests covering full resolve(), incremental index_files(), explicit LINKS_TO precedence, and zero-overhead code-only skip."
+    }
+  ]
+}

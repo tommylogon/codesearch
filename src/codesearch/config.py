@@ -152,6 +152,12 @@ PART_WEIGHTS[IMAGE_PART] = 0.9
 IMAGE_EMBED_ENDPOINT = os.environ.get("CODESEARCH_IMAGE_EMBED_ENDPOINT",
                                       "http://127.0.0.1:1235/v1")
 IMAGE_EMBED_MODEL = os.environ.get("CODESEARCH_IMAGE_EMBED_MODEL", "embeddinggemma-2")
+IMAGE_EMBED_PROTOCOL = os.environ.get("CODESEARCH_IMAGE_EMBED_PROTOCOL", "sidecar")
+IMAGE_EMBED_REQUEST_MODEL = IMAGE_EMBED_MODEL
+if IMAGE_EMBED_PROTOCOL == "llama.cpp":
+    IMAGE_EMBED_MODEL = f"{IMAGE_EMBED_REQUEST_MODEL}@llama.cpp"
+    LANGUAGES.update({ext: "audio" for ext in (".wav", ".mp3", ".flac", ".ogg", ".m4a")})
+    LANGUAGES.update({ext: "video" for ext in (".mp4", ".webm", ".mov", ".mkv")})
 IMAGE_BATCH = 8
 # Overlapping requests hides base64/JSON cost behind the GPU's forward pass.
 IMAGE_WORKERS = 3

@@ -696,6 +696,8 @@ class Searcher:
         if hits:
             self._apply_terminal_task_weights(hits, path_prefix)
         ordered = sorted(hits.values(), key=lambda h: -h.score)
+        if len(ordered) > 1:
+            ordered = self._dedupe_parent_child(ordered, max(offset + limit, config.RERANK_TOP_K) * 2)
         self.last_total_matched = len(ordered)
 
         use_rerank = config.RERANK_ENABLED if rerank is None else bool(rerank)
@@ -771,6 +773,36 @@ class Searcher:
         level = logging.WARNING if total_ms >= config.SLOW_QUERY_MS else logging.DEBUG
         _log.log(level, "SEARCH %s", diag.format_timings(timings))
         return out_hits
+
+    def _dedupe_parent_child(self, ordered: list[Hit], window: int) -> list[Hit]:
+        """Collapse redundant parent/child node pairs in the top window before slicing [:limit]."""
+        head = ordered[:window]
+        tail = ordered[window:]
+        ids = [h.node_id for h in head]
+        parent_of: dict[int, int | None] = {}
+        for i in range(0, len(ids), 500):
+            chunk = ids[i:i + 500]
+            rows = self.conn.execute(
+                "SELECT id, parent_id FROM nodes WHERE id IN (%s)" % ",".join("?" * len(chunk)),
+                chunk,
+            ).fetchall()
+            for r in rows:
+                parent_of[int(r[0])] = int(r[1]) if r[1] is not None else None
+
+        kept: list[Hit] = []
+        kept_ids: set[int] = set()
+        kept_parents: set[int] = set()
+        for h in head:
+            nid = h.node_id
+            pid = parent_of.get(nid)
+            # Drop if parent is already kept, or if a child of this node is already kept.
+            if (pid is not None and pid in kept_ids) or (nid in kept_parents):
+                continue
+            kept.append(h)
+            kept_ids.add(nid)
+            if pid is not None:
+                kept_parents.add(pid)
+        return kept + tail
 
     def _block_node_ids(self, ids: set[int]) -> set[int]:
         if not ids:

@@ -14,7 +14,7 @@
     "cli"
   ],
   "created": "2026-11-24",
-  "updated": "2026-11-24",
+  "updated": "2026-11-30",
   "horizon": "now",
   "effort": "",
   "goal": "",
@@ -22,7 +22,9 @@
     "blocks": [],
     "blocked_by": [],
     "depends_on": [],
-    "related": [],
+    "related": [
+      "task-28"
+    ],
     "parent": null,
     "children": [],
     "supersedes": [],

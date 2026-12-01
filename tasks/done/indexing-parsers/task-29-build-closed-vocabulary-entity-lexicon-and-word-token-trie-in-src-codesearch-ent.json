@@ -1,0 +1,103 @@
+{
+  "schema_version": 1,
+  "id": "task-29",
+  "kind": "task",
+  "number": 29,
+  "title": "Build closed-vocabulary entity lexicon and word-token Trie in src/codesearch/entity_linker.py",
+  "status": "done",
+  "priority": "high",
+  "area": "indexing-parsers",
+  "tags": [
+    "entity-linking",
+    "mentions",
+    "lexicon",
+    "trie",
+    "heuristics"
+  ],
+  "created": "2026-11-30",
+  "updated": "2026-12-01",
+  "horizon": "now",
+  "effort": "M",
+  "goal": "",
+  "relations": {
+    "blocks": [
+      "task-30"
+    ],
+    "blocked_by": [],
+    "depends_on": [],
+    "related": [
+      "task-12",
+      "task-25"
+    ],
+    "parent": "task-28",
+    "children": [],
+    "supersedes": [],
+    "superseded_by": [],
+    "invalidates": [],
+    "invalidated_by": []
+  },
+  "sections": {
+    "what": "Create src/codesearch/entity_linker.py implementing closed-vocabulary canonical entity lexicon construction, unambiguous alias/first-name derivation, pure-Python O(words) word-token Trie matching, and contextual tie-breaking for common-word capitalized names, plus unit tests and a dry-run benchmark on millwood and hogwarts.",
+    "why": "Before wiring MENTIONS edges into the live indexer and graph, the lexicon hygiene, ambiguity rejection, contextual disambiguation, and 25k-file scaling need to be built, unit-tested, and measured in isolation against real story vaults.",
+    "how": "1. Create src/codesearch/entity_linker.py with zero external dependencies. 2. Implement build_entity_lexicon(conn) querying markdown files, file-node frontmatter docstrings (parsed via md_parser.parse_frontmatter_meta), and first H1 section names; skip meta/index files (*character index*, side_characters, README, AGENTS, _Index, beliefs_assumptions_questions, *Guide, *Handbook); map normalized keys to deduplicated list[file_id] capped at MAX_AMBIGUOUS_TARGETS. 3. Derive unambiguous single-word short names (first token of multi-word character names) only when len >= 3, non-stopword, and unique across entities; flag words in a common-English-word set as needing contextual adjacency verification (direct character verb or possessive body-noun check adapted from Lumiverse entity-extractor.ts). 4. Compile a pure-Python word-token Trie (1-5 token lookahead, longest-match wins) scanning prose with one regex pass (_WORD_TOKEN_RE) in O(words) time, case-sensitive for single-word names and case-insensitive for multi-word canonical names. 5. Write tests/test_entity_linker.py and run a read-only dry-run script against millwood and hogwarts DBs to verify speed and precision.",
+    "verify": "Run pytest tests/test_entity_linker.py and execute a read-only dry-run against millwood and hogwarts DBs confirming sub-second millwood scan, linear hogwarts scaling, and clean spot-checked mentions.",
+    "acceptance": [
+      {
+        "text": "build_entity_lexicon(conn) extracts canonical entity targets from markdown files in entity-bearing directories (characters/, wiki/, lore/, world/, locations/, places/, factions/, items/, people/, entities/) and markdown files with entity frontmatter (type/aliases), excluding meta/index files (*character index*, side_characters, README, AGENTS, _Index).",
+        "done": true
+      },
+      {
+        "text": "Lexicon indexes frontmatter title, frontmatter aliases (via md_parser.parse_frontmatter_meta), first H1 heading, profile.md/index.md parent folder, and filename stem to list[file_id] without shadowing duplicate entity paths (e.g. characters/jake_halloway.md and characters/jake_halloway/profile.md).",
+        "done": true
+      },
+      {
+        "text": "Single-word short names (e.g. first name Sammy from Sammy Lopez) are derived only when len >= 3, not in common-word stopset, and unambiguous across entities; single-word matches require exact capitalization and apply direct contextual adjacency disambiguation (character verb/possessive check) when colliding with common capitalized English words.",
+        "done": true
+      },
+      {
+        "text": "Word-token Trie scans prose in O(words) single pass (1-5 token longest-match) with zero external dependencies, and returns empty immediately when the lexicon is empty (0 ms overhead on code-only repos).",
+        "done": true
+      },
+      {
+        "text": "Unit tests in tests/test_entity_linker.py pass and a dry-run benchmark against real millwood and hogwarts DBs reports runtime, match count, and precision spot-check results before touching edges.",
+        "done": true
+      }
+    ],
+    "files": [
+      "src/codesearch/entity_linker.py",
+      "src/codesearch/parsers/md_parser.py",
+      "tests/test_entity_linker.py"
+    ],
+    "custom": {
+      "observed_outcome": "Implemented src/codesearch/entity_linker.py (zero external dependencies) and tests/test_entity_linker.py (7/7 passing). Fixed two real-data issues caught by dry-run: (1) replaced nodes full-table scan (240s on 3.1GB viwo DB) with idx_nodes_file batched lookups (34.9ms on viwo), and excluded docs/ folders; (2) restricted parenthetical stripping to deferred whitelisted lore types and excluded collectible/game/century stubs, eliminating 63,210 false Fandom edges on hogwarts (20/20 top targets clean).",
+      "predicted_outcome": "Pure-Python closed-vocabulary entity linker runs in O(words) time across both small (millwood) and 25k-file (hogwarts) lore vaults with near-zero false positives and zero cost on codebases.",
+      "provenance": "Child 1 of task-28; informed by md_parser.py:21-63, indexer.py:482-496, millwood/hogwarts layouts, and Lumiverse entity-extractor.ts contextual verb/possessive patterns."
+    }
+  },
+  "links": {
+    "wiki": [],
+    "docs": [],
+    "commits": [],
+    "urls": []
+  },
+  "evidence": [
+    "pytest tests/test_entity_linker.py: 7 passed in 2.52s (aliases, duplicate dossiers, meta/aux exclusions, unambiguous vs ambiguous first names, common-word contextual tie-breaker, longest-match, explicit link skip, Fandom disambiguators, docs/ exclusion, 0ms code-only skip).",
+    "Read-only dry-run benchmark across 4 live DBs: codesearch (103 files) 1.1ms lex / 0.0ms scan / 0 entities; viwo (8707 files, 3.1GB) 34.9ms lex / 0.0ms scan / 0 entities; millwood (240 files) 16.2ms lex / 1196.9ms scan / 5685 MENTIONS (27 entities, 15/15 random spot-check clean); hogwarts (25088 files, 1.3GB) 3904.6ms lex / 21870.1ms scan / 240966 MENTIONS (22993 entities, 20/20 top targets canonical after restricting parenthetical stripping to deferred whitelisted lore disambiguators)."
+  ],
+  "invalidation": null,
+  "extra": {},
+  "history": [
+    {
+      "from": "todo",
+      "to": "inprogress",
+      "at": "2026-11-30T22:29:58Z",
+      "by": "pid-41732"
+    },
+    {
+      "from": "inprogress",
+      "to": "done",
+      "at": "2026-12-01T12:56:17Z",
+      "reason": "All 5 acceptance criteria verified via 7/7 passing unit tests and read-only dry-runs on codesearch, viwo, millwood, and hogwarts."
+    }
+  ]
+}
