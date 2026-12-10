@@ -25,6 +25,8 @@ import mimetypes
 import os
 import re
 import sqlite3
+import subprocess
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -171,7 +173,7 @@ def part_texts(node: sqlite3.Row) -> dict[str, str]:
         if doc:
             out["comment"] = f"{prefix} {doc}".strip()
         return {k: v for k, v in out.items() if v and v.strip()}
-    if kind == "section":
+    if kind in ("section", config.CONVERSATION_KIND):
         local = qname.split("::", 1)[1] if "::" in qname else name
         breadcrumb = local.replace("::", " > ")
         rel_path = ""
@@ -687,9 +689,12 @@ def _build_images(conn: sqlite3.Connection, progress, limit: int | None,
     root = root if root is not None else config.REPO_ROOT
     languages = ("image", "audio", "video") if config.IMAGE_EMBED_PROTOCOL == "llama.cpp" else ("image",)
     placeholders_sql = ", ".join("?" for _ in languages)
-    sql = ("SELECT n.id, f.rel_path, f.hash FROM nodes n JOIN files f ON f.id = n.file_id "
-           f"WHERE n.kind = 'file' AND f.language IN ({placeholders_sql})")
+    sql = ("SELECT n.id, f.rel_path, f.hash, n.kind, n.line_start FROM nodes n "
+           "JOIN files f ON f.id = n.file_id "
+           f"WHERE ((n.kind = 'file' AND f.language IN ({placeholders_sql})) "
+           "OR (n.kind = 'image_page' AND ?))")
     params: list = list(languages)
+    params.append(config.PDF_PAGE_IMAGES)
     if prefix:
         sql += " AND (f.rel_path = ? OR f.rel_path LIKE ?)"
         params += [prefix, prefix + "/%"]
@@ -698,20 +703,21 @@ def _build_images(conn: sqlite3.Connection, progress, limit: int | None,
         return {"images": 0, "images_embedded": 0, "images_cached": 0}
 
     part_rows: list[tuple] = []
-    pending: dict[int, str] = {}
+    pending: dict[int, tuple[str, int | None]] = {}
     for row in rows:
         # The indexer already hashed the file bytes and stored them in files.hash.
         # Reuse that key: no second pass over tens of gigabytes of photos.
-        h = hex_to_i64(row["hash"])
+        page = row["line_start"] if row["kind"] == "image_page" else None
+        h = text_hash(f"pdf-page-v1:{row['hash']}:{page}") if page else hex_to_i64(row["hash"])
         part_rows.append((row["id"], config.IMAGE_PART, h))
-        pending.setdefault(h, row["rel_path"])
+        pending.setdefault(h, (row["rel_path"], page))
     conn.executemany("INSERT OR REPLACE INTO node_parts(node_id, part, hash) VALUES (?,?,?)", part_rows)
     conn.commit()
 
     cached = {r[0] for r in conn.execute(
         "SELECT hash FROM vec_cache WHERE part = ? AND model = ?",
         (config.IMAGE_PART, config.IMAGE_EMBED_MODEL))}
-    todo = [(h, rel) for h, rel in pending.items() if h not in cached]
+    todo = [(h, rel, page) for h, (rel, page) in pending.items() if h not in cached]
     already = len(pending) - len(todo)
     if limit is not None:
         todo = todo[:limit]
@@ -719,12 +725,12 @@ def _build_images(conn: sqlite3.Connection, progress, limit: int | None,
     # Google Drive streaming placeholders are files of the right size filled with zeros.
     # They are not images; they cannot be embedded and they are not the user's fault.
     placeholders: list[str] = []
-    real: list[tuple[int, str]] = []
-    for h, rel in todo:
+    real: list[tuple[int, str, int | None]] = []
+    for h, rel, page in todo:
         if _is_placeholder(root / rel):
             placeholders.append(rel)
         else:
-            real.append((h, rel))
+            real.append((h, rel, page))
 
     progress(f"images: {len(pending)} distinct, {already} cached, {len(real)} to embed"
              + (f", {len(placeholders)} skipped (not downloaded from Drive)" if placeholders else ""))
@@ -743,11 +749,26 @@ def _build_images(conn: sqlite3.Connection, progress, limit: int | None,
     failures: list[dict] = []
     chunks = [real[i:i + config.IMAGE_BATCH] for i in range(0, len(real), config.IMAGE_BATCH)]
     for n, chunk in enumerate(chunks, 1):
-        paths = [root / rel for _, rel in chunk]
-        vecs, errors = _embed_chunk(paths)
-        failures.extend(errors)
-        store = [(config.IMAGE_PART, chunk[i][0], config.IMAGE_EMBED_MODEL, int(v.shape[0]), v.tobytes())
-                 for i, v in enumerate(vecs) if v is not None]
+        with tempfile.TemporaryDirectory(prefix="codesearch-media-") as temp:
+            paths, hashes = [], []
+            for h, rel, page in chunk:
+                path = root / rel
+                if page:
+                    target = Path(temp) / str(len(paths))
+                    try:
+                        subprocess.run(["pdftoppm", "-f", str(page), "-l", str(page), "-scale-to", "1024",
+                                        "-singlefile", "-png", str(path), str(target)],
+                                       check=True, capture_output=True, timeout=60)
+                    except (OSError, subprocess.SubprocessError) as exc:
+                        failures.append({"path": f"{rel} page {page}", "error": str(exc)})
+                        continue
+                    path = target.with_suffix(".png")
+                paths.append(path)
+                hashes.append(h)
+            vecs, errors = _embed_chunk(paths)
+            failures.extend(errors)
+        store = [(config.IMAGE_PART, h, config.IMAGE_EMBED_MODEL, int(v.shape[0]), v.tobytes())
+                 for h, v in zip(hashes, vecs) if v is not None]
         if store:
             conn.executemany(
                 "INSERT OR REPLACE INTO vec_cache(part, hash, model, dim, vec) VALUES (?,?,?,?,?)", store)

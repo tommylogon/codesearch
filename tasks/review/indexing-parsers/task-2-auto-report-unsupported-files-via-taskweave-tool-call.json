@@ -4,7 +4,7 @@
   "kind": "task",
   "number": 2,
   "title": "Auto-Report Unsupported Files via Taskweave Tool Call",
-  "status": "todo",
+  "status": "review",
   "priority": "medium",
   "area": "indexing-parsers",
   "tags": [
@@ -14,7 +14,7 @@
     "diagnostics"
   ],
   "created": "2026-11-13",
-  "updated": "2026-11-13",
+  "updated": "2026-12-08",
   "horizon": "later",
   "effort": "",
   "goal": "",
@@ -40,26 +40,30 @@
     "acceptance": [
       {
         "text": "Aggregate skipped unsupported extensions and parse-failure clusters in indexer output",
-        "done": false
+        "done": true
       },
       {
         "text": "Add idempotent Taskweave duplicate-checking reporter helper for CLI/MCP tool-calling",
-        "done": false
+        "done": true
       },
       {
         "text": "Wire interpreter/CLI hook to invoke reporter with sample paths and file counts",
-        "done": false
+        "done": true
       },
       {
         "text": "Verify deduplication in pytest without creating duplicate tasks across repeated runs",
-        "done": false
+        "done": true
       }
     ],
     "files": [
       "src/codesearch/indexer.py",
       "src/codesearch/cli.py"
     ],
-    "custom": {}
+    "custom": {
+      "predicted_outcome": "Aggregate and optionally report unsupported format gaps",
+      "provenance": "Claimed by codex at 2026-12-08T20:41:27Z",
+      "observed_outcome": "CLI and MCP report format and parser gaps to local Taskweave; repeat reports skip matching tasks."
+    }
   },
   "links": {
     "wiki": [],
@@ -67,7 +71,22 @@
     "commits": [],
     "urls": []
   },
-  "evidence": [],
+  "evidence": [
+    "Scratch Taskweave project created exactly one card for two DOCX files across two runs; integration test includes scanned PDF."
+  ],
   "invalidation": null,
-  "extra": {}
+  "extra": {},
+  "history": [
+    {
+      "from": "todo",
+      "to": "inprogress",
+      "at": "2026-12-08T20:41:27Z",
+      "by": "codex"
+    },
+    {
+      "from": "inprogress",
+      "to": "review",
+      "at": "2026-12-08T20:50:59Z"
+    }
+  ]
 }

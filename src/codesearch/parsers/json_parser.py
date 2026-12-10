@@ -371,6 +371,8 @@ def _file_doc(data: Any) -> str:
 
 def _parse_chat_transcript(data: dict[str, Any], lines: list[str]) -> dict:
     """Parse an AI Studio / Gemini `chunkedPrompt` JSON export into turn sections."""
+    from .chat_parser import path_refs
+
     nodes: list[dict] = []
     refs: list[dict] = []
     sys_inst = data.get("systemInstruction")
@@ -411,15 +413,17 @@ def _parse_chat_transcript(data: dict[str, Any], lines: list[str]) -> dict:
             ).strip()
         if not text:
             continue
-        turn_idx += 1
         role = ch.get("role") or "turn"
+        if role not in ("user", "model", "assistant"):
+            continue
+        turn_idx += 1
         probe = json.dumps(text[:60], ensure_ascii=False)[1:-1]
         ls = _find_line(lines, probe, cursor)
         if ls >= cursor:
             cursor = ls
         nodes.append({
             "qname": f"turn_{turn_idx:03d}_{role}",
-            "kind": "section",
+            "kind": config.CONVERSATION_KIND,
             "name": f"[{role} #{turn_idx}]",
             "parent": None,
             "signature": f"{role} turn {turn_idx}",
@@ -428,6 +432,7 @@ def _parse_chat_transcript(data: dict[str, Any], lines: list[str]) -> dict:
             "line_start": ls,
             "line_end": ls,
         })
+        refs.extend(path_refs(nodes[-1]["qname"], text, ls))
     return {"file_doc": f"AI transcript ({turn_idx} turns)", "nodes": nodes,
             "refs": refs, "problems": []}
 
@@ -528,8 +533,27 @@ def _parse_lorebook(data: dict, lines: list[str], rel_path: str) -> dict:
     }
 
 
+def _jsonl_records(lines: list[str]):
+    for line_num, line in enumerate(lines, start=1):
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(record, dict):
+            continue
+        messages = record.get("messages")
+        if isinstance(messages, list):
+            for message in messages:
+                if isinstance(message, dict):
+                    yield line_num, message
+        else:
+            yield line_num, record
+
+
 def _parse_jsonl(lines: list[str], rel_path: str = "") -> dict:
     """Extract searchable turns from a JSON Lines transcript or SillyTavern chat."""
+    from .chat_parser import path_refs
+
     nodes: list[dict] = []
     refs: list[dict] = []
     problems: list[str] = []
@@ -537,19 +561,9 @@ def _parse_jsonl(lines: list[str], rel_path: str = "") -> dict:
     chat_user = ""
     chat_char = ""
 
-    for idx, line in enumerate(lines):
-        line_str = line.strip()
-        if not line_str:
-            continue
-        try:
-            record = json.loads(line_str)
-        except Exception:
-            continue
-        if not isinstance(record, dict):
-            continue
-
+    for line_num, record in _jsonl_records(lines):
         # Header line of SillyTavern chat
-        if idx == 0 and "user_name" in record and "character_name" in record:
+        if line_num == 1 and "user_name" in record and "character_name" in record:
             chat_user = str(record.get("user_name") or "").strip()
             chat_char = str(record.get("character_name") or "").strip()
             continue
@@ -579,17 +593,36 @@ def _parse_jsonl(lines: list[str], rel_path: str = "") -> dict:
             role = "system"
             sender = "system"
             text = str(content or "").strip()
+        elif isinstance(record.get("role"), str):
+            role = sender = record["role"]
+            if role not in ("user", "assistant", "system", "developer"):
+                continue
+            if isinstance(content, str):
+                text = content.strip()
+            elif isinstance(content, list):
+                text = "\n".join(
+                    block["text"] for block in content
+                    if isinstance(block, dict) and block.get("type") in ("text", "input_text", "output_text")
+                    and isinstance(block.get("text"), str)
+                ).strip()
+        else:
+            for key in ("message", "msg", "event", "error"):
+                value = record.get(key)
+                if isinstance(value, (str, dict, list)) and value:
+                    text = _scalar_text(value).strip()
+                    if text:
+                        role = sender = str(record.get("level") or "log")
+                        break
 
         if not text:
             continue
 
         turn_idx += 1
-        line_num = idx + 1
         qname = f"turn_{turn_idx:04d}_{_sanitize_qname(sender or role)}"
 
         nodes.append({
             "qname": qname,
-            "kind": "section",
+            "kind": config.CONVERSATION_KIND if record.get("role") in ("user", "assistant") else "section",
             "name": f"[{sender or role} #{turn_idx}]",
             "parent": None,
             "signature": f"{sender or role} step {record.get('step_index', turn_idx)}",
@@ -606,6 +639,8 @@ def _parse_jsonl(lines: list[str], rel_path: str = "") -> dict:
                 "kind": "REFERENCES",
                 "line": line_num,
             })
+        if nodes[-1]["kind"] == config.CONVERSATION_KIND:
+            refs.extend(path_refs(qname, text, line_num))
 
         for tc in (record.get("tool_calls") or []):
             if isinstance(tc, dict) and tc.get("name"):
@@ -707,8 +742,23 @@ def parse(src: str, rel_path: str = "") -> dict:
     if isinstance(data, dict) and "chunkedPrompt" in data and isinstance(data["chunkedPrompt"], dict):
         return _parse_chat_transcript(data, lines)
 
+    if (
+        isinstance(data, dict)
+        and data.get("spec") in ("chara_card_v2", "chara_card_v3")
+        and isinstance(data.get("data"), dict)
+    ):
+        from .character_card import build_card_nodes
+
+        return build_card_nodes(data["data"], rel_path)
+
     if _is_lorebook(data):
         return _parse_lorebook(data, lines, rel_path)
+
+    from . import chat_parser
+
+    chat = chat_parser.parse(data, lines)
+    if chat is not None:
+        return chat
 
     stem = rel_path.rsplit("/", 1)[-1].rsplit(".", 1)[0] if rel_path else "root"
     walker = _Walker(lines, rel_path)

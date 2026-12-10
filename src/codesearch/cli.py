@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from contextlib import contextmanager, nullcontext
@@ -29,7 +30,7 @@ from codesearch.search import Searcher                                 # noqa: E
 
 COMMANDS = {
     "index", "embed", "pack", "registry", "search", "callers", "callees", "refs",
-    "outline", "inspect", "render", "stats", "serve", "mcp", "image-server", "embed-server",
+    "outline", "inspect", "render", "stats", "bench", "interpret", "serve", "mcp", "image-server", "embed-server",
 }
 KIND_ALIASES = {"func": "function", "fn": "function", "var": "variable", "doc": "section",
                  "file": "file", "method": "method", "class": "class", "comment": "comment",
@@ -75,7 +76,7 @@ def cmd_search(args, conn) -> int:
                                semantic=not args.no_semantic, keyword=not args.no_keyword,
                                rerank=args.rerank,
                                must_terms=args.must, should_terms=args.should, not_terms=args.not_,
-                               after=args.after, before=args.before)
+                               after=args.after, before=args.before, include_chat=args.include_chat)
     except ValueError as exc:
         print(f"invalid date filter: {exc}", file=sys.stderr)
         return 2
@@ -129,7 +130,7 @@ def cmd_graph(args, conn) -> int:
 
 
 def cmd_outline(args, conn) -> int:
-    out = graph.outline(conn, args.path.replace("\\", "/"))
+    out = graph.outline(conn, args.path.replace("\\", "/"), parts=args.parts)
     if out is None:
         print(f"{args.path} is not indexed")
         return 1
@@ -140,6 +141,8 @@ def cmd_outline(args, conn) -> int:
             continue
         indent = "  " * it["qualified_name"].count("::")
         label = it["signature"] or it["name"] or it["qualified_name"]
+        if args.parts:
+            label += " [" + (", ".join(it["parts"]) or "keyword-only") + "]"
         print(f"{it['lines'][0]:>5}  {indent}{it['kind']:8} {label}")
     return 0
 
@@ -303,15 +306,23 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--model", help="override active text embedding model for vector lookup")
     s.add_argument("--endpoint", help="override OpenAI-compatible embedding endpoint URL")
     s.add_argument("--json", action="store_true")
+    s.add_argument("--include-chat", action="store_true", help="include conversation turns in unscoped searches")
 
     i = sub.add_parser("index", help="scan the repo, update the graph, then embed new text")
     i.add_argument("--force", action="store_true", help="re-parse every file")
+    i.add_argument("--interpret", action="store_true", help="interpret text files using a local LLM")
+    i.add_argument("--interpret-model", default=os.environ.get("CODESEARCH_LLM_MODEL"))
+    i.add_argument("--report-gaps", action="store_true", help="report format gaps to the local Taskweave project")
     i.add_argument("--embed", action=argparse.BooleanOptionalAction, default=True,
                    help="embed new or changed text after indexing (default: on; use --no-embed to skip)")
     i.add_argument("--embed-limit", type=int,
                    help="embed at most N new texts after indexing (default: all)")
     i.add_argument("--images", action="store_true",
                    help="also embed indexed image files into their own vector index (needs image-server)")
+    interp = sub.add_parser("interpret", help="create local LLM sidecars for text files")
+    interp.add_argument("--path", help="repo-relative path or directory")
+    interp.add_argument("--limit", type=int)
+    interp.add_argument("--model", default=os.environ.get("CODESEARCH_LLM_MODEL"))
     e = sub.add_parser("embed", help="embed new or changed text into the vector indexes")
     e.add_argument("--limit", type=int, help="embed at most N new texts")
     e.add_argument("--path", help="repo-relative path prefix to embed first")
@@ -333,6 +344,7 @@ def main(argv: list[str] | None = None) -> int:
     o = sub.add_parser("outline", help="skeleton of one file")
     o.add_argument("path")
     o.add_argument("--comments", action="store_true")
+    o.add_argument("--parts", action="store_true", help="show vector parts for each node")
     ins = sub.add_parser("inspect", help="dump every indexed node, embedded part text, FTS words, edge, and ref")
     ins.add_argument("path", nargs="?", help="relative file path (or omit to inspect all indexed files)")
     ins.add_argument("--json", action="store_true")
@@ -344,6 +356,11 @@ def main(argv: list[str] | None = None) -> int:
     rn.add_argument("--out", help="output PNG path")
     rn.add_argument("--json", action="store_true")
     sub.add_parser("stats")
+    bench = sub.add_parser("bench", help="evaluate embedding model retrieval")
+    bench.add_argument("--models", required=True, help="comma-separated model aliases")
+    bench.add_argument("--queries", required=True, type=Path, help="labeled suite JSON")
+    bench.add_argument("--output", type=Path, default=Path("embedding-benchmark"), help="report basename")
+    bench.add_argument("--instruction", default=config.EMBED_QUERY_INSTRUCTION, help="asymmetric query prefix")
     pk = sub.add_parser("pack", help="build contiguous .npy vector packs beside the DB for fast cold loads")
     pk.add_argument("--part", choices=config.ALL_PARTS, action="append", help="pack specific part(s) only")
     pk.add_argument("--model", help="override active text embedding model for packing")
@@ -387,6 +404,54 @@ def main(argv: list[str] | None = None) -> int:
         config.set_root(args.root)
     if args.cmd == "registry":
         return cmd_registry(args)
+    interpretation_errors = []
+    if args.cmd == "interpret" or (args.cmd == "index" and args.interpret):
+        from codesearch import interpreter
+
+        model = args.model if args.cmd == "interpret" else args.interpret_model
+        if not model:
+            print("Specify the local LLM model or set CODESEARCH_LLM_MODEL.", file=sys.stderr)
+            return 1
+        prefix = getattr(args, "path", None)
+        if prefix:
+            prefix = Path(prefix).as_posix().rstrip("/")
+        files, _ = indexer.scan(config.REPO_ROOT)
+        candidates = [
+            entry for entry in files if entry["rel"].lower().endswith(".txt")
+            and (not prefix or prefix == "." or entry["rel"] == prefix or entry["rel"].startswith(prefix + "/"))
+        ]
+        limit = getattr(args, "limit", None)
+        if limit is not None and limit < 0:
+            print("--limit must be nonnegative.", file=sys.stderr)
+            return 1
+        if prefix and not candidates:
+            print(f"No indexed text sources match {prefix}.", file=sys.stderr)
+            return 1
+        for entry in candidates[:limit]:
+            try:
+                source = indexer._read(entry["path"])
+                if source is None:
+                    raise ValueError("source is unreadable or binary")
+                print(interpreter.interpret(config.REPO_ROOT, entry["rel"], source, model), flush=True)
+            except (OSError, ValueError) as exc:
+                interpretation_errors.append(f"{entry['rel']}: {exc}")
+        if args.cmd == "interpret":
+            for problem in interpretation_errors:
+                print(problem, file=sys.stderr)
+            return int(bool(interpretation_errors))
+    if args.cmd == "bench":
+        from codesearch import benchmark
+        try:
+            suites = json.loads(args.queries.read_text(encoding="utf-8"))
+            models = [name.strip() for name in args.models.split(",") if name.strip()]
+            if not suites or not models:
+                raise ValueError("at least one suite and one model are required")
+            benchmark.write_report(benchmark.run(suites, models, args.instruction), args.output)
+        except (ValueError, KeyError, OSError, RuntimeError) as exc:
+            print(f"Benchmark failed: {exc}", file=sys.stderr)
+            return 1
+        print(f"Wrote {args.output.with_suffix('.json')} and {args.output.with_suffix('.md')}")
+        return 0
     if args.cmd == "mcp":
         from codesearch import mcp_server
         mcp_server.run(index_specs=args.index)
@@ -464,6 +529,18 @@ def main(argv: list[str] | None = None) -> int:
             def progress(msg: str) -> None:
                 print(msg, flush=True)
             res = indexer.index(conn, force=args.force, progress=progress)
+            res["problems"].extend(interpretation_errors)
+            if args.report_gaps:
+                from codesearch import gap_reporter
+
+                for error in interpretation_errors:
+                    rel, _, _ = error.partition(": ")
+                    gap_reporter.add_gap(res["gaps"], rel, "interpretation failure")
+                try:
+                    res["gap_reports"] = gap_reporter.report(res["gaps"])
+                except (ImportError, OSError, ValueError) as exc:
+                    print(f"Taskweave reporting failed: {exc}", file=sys.stderr)
+                    return 1
             print(json.dumps({k: v for k, v in res.items() if k != "problems"}), flush=True)
             for prob in res["problems"]:
                 print("parse problem:", prob)

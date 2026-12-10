@@ -347,16 +347,17 @@ def resolve_indexed_path(conn, raw_path: str) -> tuple[str | None, list[str]]:
     return None, []
 
 
-def outline(conn, rel_path: str) -> dict | None:
+def outline(conn, rel_path: str, *, parts: bool = False) -> dict | None:
     resolved, _candidates = resolve_indexed_path(conn, rel_path)
     if resolved is None:
         return None
     f = conn.execute("SELECT id, rel_path, language, lines FROM files WHERE rel_path = ?", (resolved,)).fetchone()
     if f is None:
         return None
+    part_columns = ", source" if parts else ""
     rows = conn.execute(
         "SELECT id, kind, name, qualified_name, signature, line_start, line_end, parent_id, "
-        "substr(docstring, 1, 0) AS _x, docstring FROM nodes WHERE file_id = ? AND kind != 'file' "
+        f"docstring{part_columns} FROM nodes WHERE file_id = ? AND kind != 'file' "
         "ORDER BY line_start, id", (f["id"],)).fetchall()
     items = []
     for r in rows:
@@ -365,6 +366,11 @@ def outline(conn, rel_path: str) -> dict | None:
                       "qualified_name": r["qualified_name"].split("::", 1)[-1],
                       "signature": r["signature"], "lines": [r["line_start"], r["line_end"]],
                       "summary": first[0] if first else ""})
+    if parts:
+        from .embedder import part_texts
+
+        for item, row in zip(items, rows):
+            item["parts"] = [part for part, value in part_texts(row).items() if value]
     return {"file": f["rel_path"], "language": f["language"], "lines": f["lines"], "items": items}
 
 

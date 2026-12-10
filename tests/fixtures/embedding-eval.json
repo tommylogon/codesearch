@@ -1,0 +1,35 @@
+{
+  "code": {
+    "documents": {
+      "cache": "def invalidate_file_cache(path): cache.pop(path, None)",
+      "queue": "def enqueue_ready_job(job): ready_queue.append(job)",
+      "parser": "def parse_timeout(value): return int(value.rstrip('s'))"
+    },
+    "queries": [
+      {"text": "Where is a cached entry removed by filename?", "relevant": ["cache"]},
+      {"text": "What converts a seconds suffix to an integer?", "relevant": ["parser"]}
+    ]
+  },
+  "game-docs": {
+    "documents": {
+      "vault": "The archive vault opens only when three copper seals are mounted.",
+      "ferry": "After dusk the boatman takes a silver coin for crossing.",
+      "salve": "Heather paste restores two health when applied to a burn."
+    },
+    "queries": [
+      {"text": "How do I unlock the sealed archive?", "relevant": ["vault"]},
+      {"text": "What is the fare for the nighttime river crossing?", "relevant": ["ferry"]}
+    ]
+  },
+  "creative-transcripts": {
+    "documents": {
+      "farewell": "Mira folded the letter without reading the last line. She could still hear the train pulling away.",
+      "argument": "Ren shoved the ledger across the desk. 'You knew whose name was in it.'",
+      "celebration": "We lit every candle in the market, and Wren laughed at the flour on my sleeves."
+    },
+    "queries": [
+      {"text": "The quiet scene about someone leaving before a goodbye", "relevant": ["farewell"]},
+      {"text": "A tense confrontation over a concealed identity", "relevant": ["argument"]}
+    ]
+  }
+}

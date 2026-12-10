@@ -532,6 +532,15 @@ def parse(path: str | Path, rel_path: str = "", *, chunk_chars: int = 2400, prog
         doc_parts.append("No extractable text (scanned images?)")
         problems.append("PDF contains no extractable text (scanned images?)")
 
+    from .. import config
+
+    if config.PDF_PAGE_IMAGES:
+        nodes.extend({
+            "qname": f"scanned_page_{page}", "kind": "image_page", "name": f"Page {page}",
+            "parent": None, "signature": f"Scanned PDF page {page}", "docstring": "", "source": "",
+            "line_start": page, "line_end": page,
+        } for page, lines in enumerate(raw_pages, 1) if not any(line[0].strip() for line in lines))
+
     return {
         "file_doc": "\n".join(doc_parts),
         "nodes": nodes,

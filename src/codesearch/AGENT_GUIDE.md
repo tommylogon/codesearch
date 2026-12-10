@@ -31,7 +31,7 @@ Add one or more entries to your client's `mcpServers` JSON configuration:
 ```
 
 ### B. Multi-index MCP Setup (Recommended)
-Every index-scoped MCP tool requires an explicit `index` parameter (alias or indexed directory path). Register all your repositories once via CLI or pass them in `CODESEARCH_INDEXES` (`name=path;name2=path2` or JSON):
+`search_code` searches all registered indexes when `index` is omitted, or one repository when `index` is provided. Every other index-scoped MCP tool requires an explicit `index` parameter (alias or indexed directory path). Register all your repositories once via CLI or pass them in `CODESEARCH_INDEXES` (`name=path;name2=path2` or JSON):
 
 ```bash
 python -m codesearch registry scan /path/to/projects
@@ -80,12 +80,13 @@ Copy the block below into any agent's system prompt, `AGENTS.md`, `.cursorrules`
 Prefer `codesearch` over blind `grep` loops or reading entire large files. `codesearch` combines SQLite FTS5 BM25 keyword search (with camelCase/snake_case splitting) and 4 separate semantic vector indexes (`filename`, `function_name`, `function`, `comment`) plus a resolved graph of `DEFINES`, `CALLS`, `REFERENCES` (`[r]`/`[w]`), `IMPORTS`, `INHERITS`, `ANNOTATES`, and `LINKS_TO` edges.
 
 ### MCP Tools (`codesearch`)
-Every index-scoped tool REQUIRES `index` (alias from `list_indexes()` or indexed repository path). No default index is assumed.
+`search_code` accepts an optional `index` (omit to search across all registered indexes, or pass an alias/path to scope). Every other index-scoped tool requires an explicit `index` (alias from `list_indexes()` or indexed repository path).
 
 - `list_indexes()`
   - List all registered/discovered indexes with paths, readiness, `writable` status, and vector-pack status. Call this first if unsure which `index` to pass.
-- `search_code(index, query="", part=None, kind=None, language=None, path=None, not_path=None, strict=False, must_terms=None, should_terms=None, not_terms=None, rerank=None, limit=8, offset=0, after=None, before=None)`
+- `search_code(index=None, query="", part=None, kind=None, language=None, path=None, not_path=None, strict=False, must_terms=None, should_terms=None, not_terms=None, rerank=None, limit=8, offset=0, after=None, before=None)`
   - Hybrid keyword + semantic search returning `total_matched` and results with 1-hop graph relations (`called_by`, `calls`, `referenced_by`, `links_to`, `connects_to`). Supports `*`/`**` globs in `path` and `not_path`, plus automatic FTS5 quorum fallback for 4+ word queries when `strict=False`.
+  - `query`: write a natural grammatical English sentence or question on one focused topic (longer natural sentences work well with the embedder) or a single identifier; NEVER write a space-separated keyword list / noun pile (put alternative keywords/synonyms in `should_terms`).
   - `part`: `"filename"` | `"function_name"` | `"function"` | `"comment"` (use `"comment"` for docstrings, design comments, observations, and Markdown/JSON prose; `"function"` searches signatures + full bodies).
   - `kind`: `"file"` | `"class"` | `"function"` | `"method"` | `"variable"` | `"comment"` | `"section"` | `"observation"` | `"block"` | `"record"` | `"tag"` | `"element"`.
   - `language`: `"python"` | `"typescript"` | `"javascript"` | `"markdown"` | `"json"` | `"csv"` | `"html"` | `"text"` | `"pdf"` | `"image"`.

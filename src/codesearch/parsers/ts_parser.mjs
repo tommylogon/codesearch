@@ -183,15 +183,79 @@ function extract(job) {
     }
   }
 
+  function addDispatchBlocks(body, parent) {
+    if (parent.line_end - parent.line_start + 1 < 120 && parent.source.length < 6000) return;
+    const branches = [];
+    const addBranch = (literal, start, end) => {
+      if (literal?.type === 'Literal' && (literal.value === null ||
+          ['string', 'number', 'boolean', 'bigint'].includes(typeof literal.value))) {
+        const value = String(literal.value);
+        if (value.length > 0 && value.length <= 40) branches.push([value, start, end]);
+      }
+    };
+
+    for (const stmt of body?.type === 'BlockStatement' ? body.body : []) {
+      if (stmt.type === 'SwitchStatement') {
+        for (const clause of stmt.cases) {
+          addBranch(clause.test, L(clause), E(clause));
+        }
+      } else if (stmt.type === 'IfStatement') {
+        for (let branch = stmt; branch?.type === 'IfStatement'; branch = branch.alternate) {
+          const test = branch.test;
+          if (test.type === 'BinaryExpression' && ['===', '=='].includes(test.operator)) {
+            const literal = test.left.type === 'Literal' ? test.left : test.right;
+            addBranch(literal, L(branch), E(branch.consequent));
+          }
+        }
+      }
+    }
+
+    const used = new Set();
+    const emit = (suffix, label, start, end) => {
+      let unique = suffix;
+      for (let i = 2; used.has(unique); i++) unique = suffix + '_' + i;
+      used.add(unique);
+      addNode({
+        qname: parent.qname + '::' + unique, kind: 'block', parent: parent.qname,
+        name: parent.name + ' [' + label + ']', signature: parent.signature + ' [' + label + ']',
+        docstring: '', source: lines.slice(start - off - 1, end - off).join('\n'),
+        line_start: start, line_end: end,
+      });
+    };
+    if (branches.length >= 2) {
+      branches.forEach(([label, start, end], idx) => {
+        const slug = label.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '_').replace(/^_|_$/g, '');
+        emit('branch_' + (slug || (idx + 1)), label, start, end);
+      });
+      return;
+    }
+    let start = parent.line_start;
+    let size = 0;
+    let part = 1;
+    for (let line = start; line <= parent.line_end; line++) {
+      const length = lines[line - off - 1].length + 1;
+      if (line > start && (size + length > 3000 || line - start >= 60)) {
+        emit('part_' + part, 'part ' + part, start, line - 1);
+        part++;
+        start = line;
+        size = 0;
+      }
+      size += length;
+    }
+    emit('part_' + part, 'part ' + part, start, parent.line_end);
+  }
+
   function addFunction(nameStr, fnNode, parentQ, classQ, outer, sigFrom) {
     const qname = parentQ ? parentQ + '::' + nameStr : nameStr;
     const stmt = outer || fnNode;
-    addNode({
+    const node = {
       qname, kind: classQ ? 'method' : 'function', name: nameStr, parent: parentQ || null,
       signature: nameStr === '' ? '' : sigOf(sigFrom ?? fnNode.start, fnNode.body),
       docstring: jsdocFor(stmt.loc.start.line), source: slice(stmt),
       line_start: L(stmt), line_end: E(stmt),
-    });
+    };
+    addNode(node);
+    addDispatchBlocks(fnNode.body, node);
     scanBody(fnNode.body, qname, classQ);
     // directly nested function declarations become their own nodes
     if (fnNode.body && fnNode.body.type === 'BlockStatement') {

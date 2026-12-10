@@ -211,13 +211,34 @@ def _extract_dispatch_blocks(
             else:
                 break
 
-    for stmt in getattr(func_node, "body", []):
+    def _collect(stmt: ast.stmt) -> None:
         if isinstance(stmt, ast.If):
             _collect_if_chain(stmt)
-        elif isinstance(stmt, (ast.Try, ast.With)):
-            for inner in getattr(stmt, "body", []):
-                if isinstance(inner, ast.If):
-                    _collect_if_chain(inner)
+        elif isinstance(stmt, ast.Match):
+            for case in stmt.cases:
+                patterns = case.pattern.patterns if isinstance(case.pattern, ast.MatchOr) else [case.pattern]
+                literals = []
+                for pattern in patterns:
+                    if isinstance(pattern, ast.MatchSingleton):
+                        value = str(pattern.value)
+                    elif isinstance(pattern, ast.MatchValue):
+                        try:
+                            value = str(ast.literal_eval(pattern.value))
+                        except (ValueError, TypeError):
+                            continue
+                    else:
+                        continue
+                    if 1 <= len(value) <= 40:
+                        literals.append(value)
+                if literals:
+                    branches.append((literals, case.pattern.lineno, case.body[-1].end_lineno))
+
+    for stmt in getattr(func_node, "body", []):
+        if isinstance(stmt, (ast.Try, ast.With)):
+            for inner in stmt.body:
+                _collect(inner)
+        else:
+            _collect(stmt)
 
     if len(branches) < 3:
         return []

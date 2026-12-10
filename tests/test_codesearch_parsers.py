@@ -255,6 +255,41 @@ def test_html_structure():
 
 needs_node = pytest.mark.skipif(not js_bridge.available(), reason="node not available")
 
+
+@needs_node
+@pytest.mark.parametrize("dispatch", [
+    "switch (action) {\ncase 'start': return start();\ncase 'stop': return stop();\n}",
+    "if (action === 'start') return start();\nelse if ('stop' === action) return stop();",
+])
+def test_ts_dispatch_blocks(dispatch):
+    src = "function run(action: string) {\n" + "warmup();\n" * 120 + dispatch + "\n}"
+    result = js_bridge.parse_batch([{"id": "t", "text": src, "ts": True, "offset": 5}])["t"]
+    blocks = [node for node in result["nodes"] if node["kind"] == "block"]
+    assert [node["qname"] for node in blocks] == ["run::branch_start", "run::branch_stop"]
+    assert all(node["parent"] == "run" and node["line_start"] > 125 for node in blocks)
+
+
+def test_python_match_dispatch_blocks():
+    src = "def run(action):\n" + "    warmup()\n" * 120 + (
+        "    match action:\n"
+        "        case 'start': return start()\n"
+        "        case 'stop': return stop()\n"
+        "        case 'reset' | 'restart': return reset()\n"
+    )
+    blocks = [node for node in py_parser.parse(src)["nodes"] if node["kind"] == "block"]
+    assert [node["qname"] for node in blocks] == [
+        "run::branch_start", "run::branch_stop", "run::branch_reset",
+    ]
+
+
+@needs_node
+def test_js_large_function_fallback_chunks():
+    src = "function run() {\n" + "warmup();\n" * 120 + "}"
+    result = js_bridge.parse_batch([{"id": "js", "text": src, "ts": False, "offset": 0}])["js"]
+    blocks = [node for node in result["nodes"] if node["kind"] == "block"]
+    assert [node["qname"] for node in blocks] == ["run::part_1", "run::part_2", "run::part_3"]
+    assert [node["line_start"] for node in blocks] == [1, 61, 121]
+
 TS = '''import { thing } from './thing.js';
 
 /** Registry of widgets. */
@@ -482,7 +517,7 @@ def test_json_format_indexing_and_embedding_matrix():
     ai_parsed = json_parser.parse(aistudio_src, "chats/session.json")
     ai_parts = _parts_for_parsed(ai_parsed, "chats/session.json")
     assert [n["qname"] for n in ai_parsed["nodes"]] == ["systemInstruction", "turn_001_user", "turn_002_model"]
-    assert all(n["kind"] == "section" for n in ai_parsed["nodes"])
+    assert [n["kind"] for n in ai_parsed["nodes"]] == ["section", "conversation", "conversation"]
     assert set(ai_parts["turn_002_model"].keys()) == {"function_name", "comment"}
 
     # 4. Antigravity JSONL transcript: extracts USER_INPUT/PLANNER_RESPONSE + CALLS edges
@@ -498,13 +533,48 @@ def test_json_format_indexing_and_embedding_matrix():
     assert [n["qname"] for n in agy_parsed["nodes"]] == ["turn_0001_user", "turn_0002_agent"]
     assert any(r["kind"] == "CALLS" and r["target"] == "search_code" for r in agy_parsed["refs"])
 
-    # 5. Generic / OpenAI JSONL (known current limitation: produces 0 nodes without Antigravity `type`)
+    # 5. Generic / OpenAI JSONL and application logs use physical line numbers.
     generic_jsonl = "\n".join([
         json.dumps({"messages": [{"role": "user", "content": "Hello"}, {"role": "assistant", "content": "Hi there"}]}),
         json.dumps({"timestamp": "2026-11-12T10:00:00Z", "level": "INFO", "message": "Server booted on port 8085."}),
     ])
     generic_parsed = json_parser.parse(generic_jsonl, "logs/openai_or_app.jsonl")
-    assert generic_parsed["nodes"] == []
+    assert [(n["docstring"], n["line_start"]) for n in generic_parsed["nodes"]] == [
+        ("Hello", 1), ("Hi there", 1), ("Server booted on port 8085.", 2),
+    ]
+
+
+@pytest.mark.parametrize("spec", ["chara_card_v2", "chara_card_v3"])
+def test_json_character_card(spec):
+    parsed = json_parser.parse(json.dumps({
+        "spec": spec, "data": {"name": "Kayla", "description": "An archivist."},
+    }), "kayla.json")
+    assert "Kayla" in parsed["file_doc"]
+    assert any("An archivist." in node["docstring"] for node in parsed["nodes"])
+
+
+def test_json_depth_limit(monkeypatch):
+    from codesearch import config
+
+    monkeypatch.setattr(config, "MAX_JSON_DEPTH", 1)
+    parsed = json_parser.parse('{"outer":{"inner":{"deep":"hidden leaf"}}}', "test.json")
+    assert all(not node["qname"].endswith("::deep") for node in parsed["nodes"])
+
+
+def test_outline_parts(tmp_path, capsys):
+    from argparse import Namespace
+    from codesearch import cli, db, indexer
+
+    (tmp_path / "outline.json").write_text(
+        json.dumps({"tag": "test", "description": "A detailed description of the archive and the people who maintain it."}),
+        encoding="utf-8",
+    )
+    with db.connect(":memory:") as conn:
+        indexer.index(conn, root=tmp_path)
+        assert cli.cmd_outline(Namespace(path="outline.json", comments=False, parts=True), conn) == 0
+    output = capsys.readouterr().out
+    assert "[keyword-only]" in output
+    assert "[function_name, comment]" in output
 
 
 def _write_test_pdf(path: Path, pages_lines: list[list[tuple[str, float, bool]]],

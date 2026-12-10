@@ -24,6 +24,8 @@ def set_root(root: Path | str) -> Path:
     return REPO_ROOT
 
 # language by extension. Anything not listed is not indexed.
+CONVERSATION_KIND = "conversation"
+
 LANGUAGES = {
     ".py": "python",
     ".ts": "typescript",
@@ -144,6 +146,7 @@ PART_WEIGHTS = {"function_name": 1.0, "function": 1.0, "comment": 0.8, "filename
 # images; the code-text model cannot), so it is never compared against the text parts.
 # Each part contributes a ranked list and RRF fuses the lists, not the vectors.
 IMAGE_PART = "image"
+PDF_PAGE_IMAGES = os.environ.get("CODESEARCH_PDF_PAGE_IMAGES") == "1"
 ALL_PARTS = PARTS + (IMAGE_PART,)
 PART_WEIGHTS[IMAGE_PART] = 0.9
 

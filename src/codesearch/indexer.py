@@ -7,6 +7,7 @@ INHERITS, LINKS_TO). Unchanged files (same content hash) are never re-parsed.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import posixpath
 import re
@@ -20,7 +21,7 @@ from urllib.parse import unquote
 
 from pathspec import GitIgnoreSpec
 
-from . import config, db, embedder, entity_linker
+from . import config, db, embedder, entity_linker, gap_reporter
 from .parsers import character_card, csv_parser, html_parser, js_bridge, json_parser, md_parser, pdf_parser, py_parser, subtitle_parser
 
 RESOLVED_KINDS = ("CALLS", "REFERENCES", "IMPORTS", "INHERITS", "LINKS_TO", "CONNECTS_TO", "MENTIONS")
@@ -54,7 +55,7 @@ def _load_workspace_ignore(root: Path) -> GitIgnoreSpec:
     return GitIgnoreSpec.from_lines(rules.splitlines())
 
 
-def scan(root: Path, progress=lambda msg: None) -> tuple[list[dict], dict]:
+def scan(root: Path, progress=lambda msg: None, *, gaps: dict | None = None) -> tuple[list[dict], dict]:
     """Walk the repo. Returns (files, skipped) where skipped counts why files were left out."""
     files: list[dict] = []
     skipped = defaultdict(int)
@@ -71,8 +72,8 @@ def scan(root: Path, progress=lambda msg: None) -> tuple[list[dict], dict]:
         for fn in filenames:
             ext = os.path.splitext(fn)[1].lower()
             lang = config.LANGUAGES.get(ext) or config.IMAGE_LANGUAGES.get(ext)
-            if lang is None:
-                continue
+            if fn.lower() in ("kilo.db", "opencode.db"):
+                lang = "agent-db"
             rel = fn if rel_dir == "." else f"{rel_dir}/{fn}"
             if ignore.patterns and ignore.match_file(rel):
                 skipped["ignored_files"] += 1
@@ -82,6 +83,11 @@ def scan(root: Path, progress=lambda msg: None) -> tuple[list[dict], dict]:
                 continue
             if any(fnmatch(fn, pat) for pat in config.IGNORE_FILE_PATTERNS):
                 skipped["generated_index"] += 1
+                continue
+            if lang is None:
+                if ext and gaps is not None:
+                    gap_reporter.add_gap(gaps, rel, "unsupported extension")
+                    skipped["unsupported_extension"] += 1
                 continue
             if fn.endswith(".d.ts"):
                 skipped["declaration"] += 1
@@ -121,6 +127,27 @@ def _hash(text: str) -> str:
 
 def _hash_bytes(data: bytes) -> str:
     return hashlib.blake2b(data, digest_size=16).hexdigest()
+
+
+def _media_sidecars(path: Path) -> list[Path]:
+    return [
+        candidate for extension in (".txt", ".srt", ".vtt", ".json")
+        for candidate in (path.with_suffix(extension), path.with_name(path.name + extension))
+        if candidate.is_file()
+    ]
+
+
+def _media_description(paths: list[Path]) -> str:
+    parts = []
+    for path in paths:
+        try:
+            with path.open(encoding="utf-8", errors="replace") as stream:
+                text = stream.read(24_000).strip()
+            if text:
+                parts.append(text)
+        except OSError:
+            continue
+    return "\n".join(parts)
 
 
 def _image_dims(path: Path) -> str:
@@ -215,12 +242,19 @@ def _parse_files(changed: list[dict], progress=lambda msg: None) -> tuple[dict[s
             res = pdf_parser.parse(f["path"], rel, progress=progress)
             f["lines"] = res.get("page_count", 0)
             parsed[rel] = res
+        elif lang == "agent-db":
+            from .extractors import agent_db
+
+            parsed[rel] = agent_db.parse(f["path"])
         elif lang in ("image", "audio", "video"):
             card_res = character_card.parse_png_card(f["path"], rel) if lang == "image" else None
             if card_res is not None:
                 parsed[rel] = card_res
             else:
                 parsed[rel] = {"file_doc": "", "nodes": [], "refs": []}
+            description = f.get("media_description", "")
+            if description:
+                parsed[rel]["file_doc"] = "\n".join(filter(None, (parsed[rel]["file_doc"], description)))
         f_ms = (time.time() - f_t0) * 1000.0
         if f_ms >= 250.0:
             n_cnt = len((parsed.get(rel) or {}).get("nodes") or ())
@@ -643,7 +677,11 @@ def resolve(conn: sqlite3.Connection, root: Path | None = None) -> dict:
             for c in pick(cands, src, src_file, node_parent.get(src), r["qualifier"], allow_methods, r["target"]):
                 emit(src, c[0], "CALLS")
         elif kind == "REFERENCES":
-            if r["qualifier"].startswith("class:"):
+            if r["qualifier"] == "repo_path":
+                target_file = file_by_rel.get(r["target"])
+                if target_file in file_node:
+                    emit(src, file_node[target_file], "REFERENCES", r["meta"])
+            elif r["qualifier"].startswith("class:"):
                 qn = f"{rel_by_file[src_file]}::{r['qualifier'][6:]}::{r['target']}"
                 tgt = by_qname.get(qn)
                 if tgt is not None:
@@ -761,10 +799,13 @@ def resolve(conn: sqlite3.Connection, root: Path | None = None) -> dict:
 # --------------------------------------------------------------------------- driver
 def index(conn: sqlite3.Connection, root: Path | None = None, force: bool = False,
           progress=lambda msg: None) -> dict:
+    from . import interpreter
+
     root = Path(root or config.REPO_ROOT)
     t0 = time.time()
     progress(f"[index] scanning directory tree: {root} (force={force}) ...")
-    files, skipped = scan(root, progress=progress)
+    gaps: dict = {}
+    files, skipped = scan(root, progress=progress, gaps=gaps)
     t_scan = time.time() - t0
     progress(f"[index] scan complete in {t_scan:.2f}s: {len(files)} indexable files on disk (skipped={skipped})")
 
@@ -786,7 +827,14 @@ def index(conn: sqlite3.Connection, root: Path | None = None, force: bool = Fals
     todo_read: list[dict] = []
     for f in files:
         prev = existing.get(f["rel"])
-        if prev and not force and prev["mtime"] == f["mtime"]:
+        if f["language"] in ("image", "audio", "video"):
+            f["media_sidecars"] = _media_sidecars(f["path"])
+            for sidecar in f["media_sidecars"]:
+                try:
+                    f["mtime"] = max(f["mtime"], sidecar.stat().st_mtime)
+                except OSError:
+                    continue
+        if prev and not force and prev["mtime"] == f["mtime"] and not f["rel"].lower().endswith(".txt"):
             unchanged += 1
         else:
             todo_read.append(f)
@@ -794,23 +842,37 @@ def index(conn: sqlite3.Connection, root: Path | None = None, force: bool = Fals
 
     def _read_one(f: dict) -> tuple[dict, str | None]:
         """Return (file, None) or (file, skip-reason)."""
-        if f["language"] in ("image", "audio", "video", "pdf"):
+        if f["language"] in ("image", "audio", "video", "pdf", "agent-db"):
             try:
                 raw = f["path"].read_bytes()
             except OSError:
                 return f, "unreadable"
             f["text"] = ""                 # never UTF-8 decoded: images are pixels, PDFs are parsed per page
             f["hash"] = _hash_bytes(raw)
+            if f.get("media_sidecars"):
+                f["media_description"] = _media_description(f["media_sidecars"])
+                if f["media_description"]:
+                    f["hash"] = _hash(f["hash"] + "\0" + f["media_description"])
             return f, None
         text = _read(f["path"])
         if text is None:
             return f, "binary"
         f["text"] = text
         f["hash"] = _hash(text)
+        if f["rel"].lower().endswith(".txt"):
+            sidecar = interpreter.sidecar_path(root, f["rel"])
+            try:
+                f["interpreted"] = interpreter.read_sections(sidecar, text)
+                f["hash"] = _hash(text + "\0" + json.dumps(f["interpreted"], sort_keys=True))
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError) as exc:
+                f["interpret_warning"] = f"{f['rel']}: interpretation ignored: {exc}"
         return f, None
 
     t_read = time.time()
     read = 0
+    interpretation_warnings = []
     if todo_read:
         with ThreadPoolExecutor(max_workers=READ_WORKERS) as pool:
             for f, skip in pool.map(_read_one, todo_read):
@@ -820,6 +882,8 @@ def index(conn: sqlite3.Connection, root: Path | None = None, force: bool = Fals
                     progress(f"  [skip:{skip}] {f['rel']}")
                     continue
                 prev = existing.get(f["rel"])
+                if "interpret_warning" in f:
+                    interpretation_warnings.append(f["interpret_warning"])
                 if prev and not force and prev["hash"] == f["hash"]:
                     conn.execute("UPDATE files SET mtime = ? WHERE id = ?", (f["mtime"], prev["id"]))
                     unchanged += 1
@@ -831,16 +895,26 @@ def index(conn: sqlite3.Connection, root: Path | None = None, force: bool = Fals
     progress(f"scan: {len(files)} files, {len(changed)} changed, {unchanged} unchanged, "
              f"{len(removed)} removed, skipped {skipped}")
 
-    problems: list[str] = []
+    problems: list[str] = interpretation_warnings
     if changed:
         t_parse = time.time()
         progress(f"[index] parsing {len(changed)} changed file(s) ...")
-        parsed, problems = _parse_files(changed, progress)
+        parsed, parse_problems = _parse_files(changed, progress)
+        problems.extend(parse_problems)
+        parse_gaps = {
+            (rel.split(" <script> ", 1)[0],
+             "no extractable text" if "no extractable text" in reason else "parse failure")
+            for rel, _, reason in (problem.partition(": ") for problem in parse_problems)
+        }
+        for rel, cause in sorted(parse_gaps):
+            gap_reporter.add_gap(gaps, rel, cause)
         t_store = time.time()
         for i, f in enumerate(changed, 1):
             t_f0 = time.time()
             prev = existing.get(f["rel"])
             p_res = parsed.pop(f["rel"])
+            if f.get("interpreted"):
+                p_res["nodes"].extend(interpreter.section_nodes(f["interpreted"]))
             n_nodes = len(p_res.get("nodes") or ())
             n_refs = len(p_res.get("refs") or ())
             if prev:
@@ -868,7 +942,7 @@ def index(conn: sqlite3.Connection, root: Path | None = None, force: bool = Fals
     db.set_meta(conn, "indexed_at", time.strftime("%Y-%m-%dT%H:%M:%S"))
     conn.commit()
     return {"files": len(files), "changed": len(changed), "unchanged": unchanged,
-            "removed": len(removed), "skipped": skipped, "problems": problems,
+            "removed": len(removed), "skipped": skipped, "problems": problems, "gaps": gaps,
             "edges": counts, "seconds": round(time.time() - t0, 2)}
 
 
@@ -1064,11 +1138,13 @@ def index_files(
                 continue
             ext = fp.suffix.lower()
             lang = config.LANGUAGES.get(ext) or config.IMAGE_LANGUAGES.get(ext)
+            if fp.name.lower() in ("kilo.db", "opencode.db"):
+                lang = "agent-db"
             if lang is None:
                 problems.append(f"{rel}: unsupported extension {ext!r}")
                 continue
             st = fp.stat()
-            if lang in ("image", "audio", "video", "pdf"):
+            if lang in ("image", "audio", "video", "pdf", "agent-db"):
                 raw_bytes = fp.read_bytes()
                 f_rec = {"path": fp, "rel": rel, "language": lang, "mtime": st.st_mtime,
                          "text": "", "hash": _hash_bytes(raw_bytes)}

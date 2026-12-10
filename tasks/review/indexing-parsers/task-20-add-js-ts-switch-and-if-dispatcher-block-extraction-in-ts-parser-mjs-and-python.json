@@ -4,7 +4,7 @@
   "kind": "task",
   "number": 20,
   "title": "Add JS/TS switch and if dispatcher block extraction in ts_parser.mjs and Python match/case blocks",
-  "status": "todo",
+  "status": "review",
   "priority": "medium",
   "area": "indexing-parsers",
   "tags": [
@@ -14,7 +14,7 @@
     "blocks"
   ],
   "created": "2026-11-24",
-  "updated": "2026-11-24",
+  "updated": "2026-12-08",
   "horizon": "now",
   "effort": "",
   "goal": "",
@@ -38,15 +38,15 @@
     "acceptance": [
       {
         "text": "ts_parser.mjs emits child block nodes (branch_<slug> and part_N fallback) for large JS/TS functions (>= 120 lines or >= 6000 chars) covering switch/case and if/else chains",
-        "done": false
+        "done": true
       },
       {
         "text": "py_parser._extract_dispatch_blocks also extracts Python 3.10+ match/case literal branches alongside if/elif chains",
-        "done": false
+        "done": true
       },
       {
         "text": "Unit tests verify JS/TS switch/if dispatch blocks, Python match/case dispatch blocks, and camelCase/snake_case body token FTS5 matching",
-        "done": false
+        "done": true
       }
     ],
     "files": [
@@ -55,7 +55,11 @@
       "tests/test_codesearch_parsers.py",
       "tests/test_codesearch_db.py"
     ],
-    "custom": {}
+    "custom": {
+      "predicted_outcome": "Emit indexed dispatcher blocks for JS/TS and Python match cases.",
+      "provenance": "Claimed by codex at 2026-12-08T20:37:37Z",
+      "observed_outcome": "JS/TS switch/if dispatch blocks and fallback chunks plus Python match/case blocks."
+    }
   },
   "links": {
     "wiki": [],
@@ -63,7 +67,22 @@
     "commits": [],
     "urls": []
   },
-  "evidence": [],
+  "evidence": [
+    "96 tests passed including JS/TS dispatcher extraction, Python match/case and existing FTS regression coverage."
+  ],
   "invalidation": null,
-  "extra": {}
+  "extra": {},
+  "history": [
+    {
+      "from": "todo",
+      "to": "inprogress",
+      "at": "2026-12-08T20:37:37Z",
+      "by": "codex"
+    },
+    {
+      "from": "inprogress",
+      "to": "review",
+      "at": "2026-12-08T20:38:46Z"
+    }
+  ]
 }

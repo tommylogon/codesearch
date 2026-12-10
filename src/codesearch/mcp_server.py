@@ -1,16 +1,19 @@
 """codesearch MCP server (stdio). Multi-index, structure-dense tools for agents.
 
-Every index-scoped tool REQUIRES an explicit `index` argument (registered alias
-or indexed repository directory path). No default repository is silently queried.
+`search_code` searches all registered indexes when `index` is omitted, or one
+selected alias/path when passed. All other index-scoped tools require an explicit
+`index` argument (registered alias or indexed repository directory path).
 
 Tools:
     list_indexes()
-    search_code(index, query, part, kind, language, path, match_all, strict, limit, after, before)
+    search_code(index, query, part, kind, language, path, not_path, strict, rerank, must_terms, should_terms, not_terms, limit, offset, after, before)
     code_neighbors(index, symbol, direction, depth)
     find_references(index, symbol)
     file_outline(index, path)
     get_code(index, path, start, end)
     render_code_graph(index, symbol, depth, expand, edge_kinds, return_image)
+    refresh_index(index, force, embed, embed_limit)
+    write_memory / supersede_memory / remember / maintain_memories / build_context / recent_memories
     codesearch_stats(index)
     codesearch_logs(lines, index, component)
 """
@@ -18,10 +21,12 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import sys
 import threading
 import time
 import traceback
+from concurrent.futures import Future
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Annotated, Optional, Union
@@ -70,21 +75,25 @@ Multi-index hybrid keyword (SQLite FTS5) + 4-part semantic vector search and rel
 
 CRITICAL RULES (READ BEFORE CALLING `search_code`):
 0. Omit `index` on `search_code` to search all registered indexes. Pass an index alias or repo path to scope a search or use graph, outline, code, refresh, and stats tools.
-1. DO NOT STUFF A BAG OF SYNONYMS INTO `query`!
-   - WRONG: `search_code(index="viwo", query="habits quirks involuntary persona traits speech_pattern fears traumas")`
-     (Why wrong: `query` is embedded as a sentence AND keyword-searched with AND across words. Dumping 8-10 disconnected synonyms muddies the embedding vector and breaks keyword AND!)
-   - RIGHT (Concept + OR synonyms):
-     `search_code(index="viwo", query="character persona habits and involuntary quirks", should_terms=["habits", "quirks", "speech_pattern", "fears", "traumas"])`
+1. WRITE `query` AS A NATURAL GRAMMATICAL SENTENCE OR QUESTION (NOT A KEYWORD LIST)!
+   - WRONG (space-separated noun pile / synonym bag):
+     `search_code(index="viwo", query="habits quirks involuntary persona traits speech_pattern fears traumas")`
+     `search_code(index="millwood", query="Kyrie sleepover night clothes underwear pajamas touch looking forward to", should_terms=["pajamas", "bag"])`
+     (Why wrong: `query` is embedded as a natural sentence AND keyword-searched with FTS5. Space-separated noun piles muddy the embedding vector, duplicate `should_terms`, and break keyword matching!)
+   - RIGHT (Natural sentence/question on ONE focused topic + OR keywords in `should_terms` - longer grammatical sentences are totally fine!):
+     `search_code(index="viwo", query="How do character persona habits and involuntary quirks shape behavior?", should_terms=["habits", "quirks", "speech_pattern", "fears", "traumas"])`
+     `search_code(index="millwood", query="What did Kyrie pack in her overnight bag for Jake's house?", should_terms=["pajamas", "underwear", "sweater", "bag", "CVS"])`
    - RIGHT (Exact symbol / literal identifier lookup):
      `search_code(index="viwo", must_terms=["ThreatDetector"], strict=True)`
    - RIGHT (Strict OR across multiple field names / identifiers, no semantic noise):
      `search_code(index="viwo", should_terms=["habits", "quirks", "speech_pattern", "fears", "traumas"], strict=True)`
    - RIGHT (Boolean AND + OR + NOT):
-     `search_code(index="viwo", query="how fear triggers panic", must_terms=["fear"], should_terms=["panic", "threat", "flee"], not_terms=["goblin"], not_path="tests/")`
+     `search_code(index="viwo", query="How does character fear trigger panic in combat?", must_terms=["fear"], should_terms=["panic", "threat", "flee"], not_terms=["goblin"], not_path="tests/")`
+   - Split multi-part questions into separate focused calls rather than jamming unrelated nouns into one `query`.
    - Boolean semantics:
-     * `query`: Short natural-language concept (2-7 words) or single identifier. Used for semantic embedding + FTS5 AND (auto-relaxes to soft OR if >=3 tokens yield 0 AND hits when `strict=False` and `must_terms` is empty).
+     * `query`: Natural grammatical English sentence/question about one focused topic (longer sentences work well with the embedder) or single identifier. Used for semantic embedding + FTS5 AND (auto-relaxes via quorum/OR when `strict=False` and `must_terms` is empty).
      * `must_terms`: List of words/phrases that MUST ALL appear (FTS5 AND). With `strict=True`, also blocks semantic-only hits that lack them.
-     * `should_terms`: List of alternative/synonym words where ANY match boosts ranking (FTS5 OR). Always put synonym bags here, NEVER in `query`.
+     * `should_terms`: List of alternative/synonym words where ANY match boosts ranking (FTS5 OR). Always put keyword/synonym bags here, NEVER in `query`.
      * `not_terms`: List of words to exclude (FTS5 NOT). ALWAYS excludes BOTH keyword AND semantic hits.
 2. Filters on `search_code`:
    - `part`: `'comment'` (docstrings/prose), `'function_name'` (symbols/paths), `'function'` (full signatures + implementation bodies), `'filename'` (file paths).
@@ -230,6 +239,55 @@ async def _call_index_async(tool_name: str, index: str, fn, **fields) -> dict | 
     )
 
 
+_GRAMMAR_GLUE_WORDS = frozenset({
+    "a", "an", "the", "of", "to", "in", "on", "for", "and", "or", "but",
+    "is", "are", "was", "were", "be", "been", "being",
+    "how", "what", "where", "when", "which", "who", "why",
+    "do", "does", "did", "has", "have", "had", "will", "would", "could", "should", "can", "may", "might",
+    "it", "its", "this", "that", "these", "those",
+    "with", "by", "from", "as", "at", "into", "onto", "about", "over", "under", "through", "between",
+    "after", "before", "while", "if", "because", "so", "than", "then", "not", "no",
+    "i", "me", "my", "we", "our", "you", "your", "she", "her", "he", "him", "his", "they", "them", "their",
+})
+
+
+def _detect_keyword_salad(query: str, should_terms: list[str] | None = None) -> str | None:
+    """Return a concise guidance warning when `query` looks like a keyword/noun pile instead of a sentence."""
+    q = (query or "").strip()
+    if not q:
+        return None
+    words = re.findall(r"[A-Za-z0-9_']+", q.lower())
+    if len(words) < 6:
+        return None
+
+    glue_count = sum(1 for w in words if w in _GRAMMAR_GLUE_WORDS)
+    glue_ratio = glue_count / len(words)
+    has_question_mark = "?" in q
+
+    should_singles = {
+        str(t).strip().lower()
+        for t in (should_terms or [])
+        if str(t).strip() and " " not in str(t).strip()
+    }
+    dup_should = sorted({w for w in words if w in should_singles})
+
+    is_noun_pile = (not has_question_mark) and glue_count <= 1 and glue_ratio < 0.15
+    is_dup_bag = len(dup_should) >= 2
+    if not is_noun_pile and not is_dup_bag:
+        return None
+
+    reasons: list[str] = []
+    if is_noun_pile:
+        reasons.append(f"{len(words)} words with almost no grammar structure")
+    if is_dup_bag:
+        reasons.append("repeats should_terms: " + ", ".join(dup_should[:5]))
+    return (
+        "query looks like a keyword list (" + "; ".join(reasons) + ") rather than a natural sentence. "
+        "Write `query` as a plain grammatical English sentence/question on one topic (longer sentences are fine) "
+        "and keep alternative keywords/synonyms only in `should_terms`."
+    )
+
+
 def _compact(hit: dict) -> dict:
     """One result, trimmed of presentation noise. Docstrings are returned whole."""
     out = {
@@ -243,6 +301,8 @@ def _compact(hit: dict) -> dict:
     }
     if hit.get("sim") is not None:
         out["sim"] = hit["sim"]
+    if hit.get("language") == "pdf":
+        out["pages"] = out["lines"]
     if hit.get("ranks"):
         out["ranks"] = hit["ranks"]
     if hit["signature"]:
@@ -290,21 +350,50 @@ async def search_code(
     offset: int = 0,
     after: str | None = None,
     before: str | None = None,
+    include_chat: bool = False,
 ) -> dict:
     """Hybrid keyword and semantic search across all registered indexes or one selected `index`.
 
     HOW TO CALL THIS TOOL CORRECTLY:
-    1. Concept + OR synonyms (BEST for exploration):
-       search_code(index="viwo", query="character persona habits and quirks", should_terms=["habits", "quirks", "speech_pattern", "fears", "traumas"], path="engine/")
+    1. Natural sentence/question + OR keywords (BEST for exploration; longer natural sentences are fine):
+       search_code(index="viwo", query="How do character persona habits and involuntary quirks shape behavior?", should_terms=["habits", "quirks", "speech_pattern", "fears", "traumas"], path="engine/")
     2. Exact symbol / field-name lookup (NO semantic noise):
        search_code(index="viwo", should_terms=["habits", "quirks", "speech_pattern"], path="engine/", strict=True)
     3. Required + excluded terms:
-       search_code(index="viwo", query="how fear triggers panic", must_terms=["fear"], not_terms=["goblin"], not_path="tests/")
+       search_code(index="viwo", query="How does character fear trigger panic?", must_terms=["fear"], not_terms=["goblin"], not_path="tests/")
 
-    DO NOT stuff a list of 6+ disconnected synonyms into `query`! `query` is embedded as a sentence AND keyword-ANDed; always put synonym bags in `should_terms`.
+    NEVER stuff a space-separated list of nouns/synonyms into `query`! `query` is embedded as a natural sentence AND keyword-searched; write a real grammatical sentence/question for one focused topic and put keyword/synonym lists in `should_terms`.
     Each hit returns `sim` (raw max cosine 0..1), `ranks` (keyword vs vec:* breakdown), and 1-hop graph relations."""
 
-    def _run(entry: registry.IndexEntry, _conn, searcher: Searcher, span: dict) -> dict:
+    query_warning = _detect_keyword_salad(query, should_terms)
+    vectors: dict[tuple[str, str, str], Future] = {}
+    vector_lock = threading.Lock()
+
+    def query_vector(modality, model, text):
+        if modality == "text" and (
+            config.IMAGE_EMBED_PROTOCOL == "llama.cpp"
+            and model == config.IMAGE_EMBED_REQUEST_MODEL
+            and config.EMBED_ENDPOINT.rstrip("/") == config.IMAGE_EMBED_ENDPOINT.rstrip("/")
+            and not config.EMBED_QUERY_INSTRUCTION
+        ):
+            modality, model = "image", config.IMAGE_EMBED_MODEL
+        key = (modality, model, text)
+        with vector_lock:
+            future = vectors.get(key)
+            leader = future is None
+            if leader:
+                future = vectors[key] = Future()
+        if leader:
+            try:
+                if modality == "image":
+                    future.set_result(embedder.image_query(text))
+                else:
+                    future.set_result(embedder.embed_query(text, model=model))
+            except BaseException as exc:
+                future.set_exception(exc)
+        return future.result()
+
+    def _run(entry: registry.IndexEntry, conn, searcher: Searcher, span: dict) -> dict:
         safe_offset = max(0, int(offset or 0)) if index is not None else 0
         try:
             hits = searcher.search(
@@ -323,6 +412,9 @@ async def search_code(
                 not_terms=not_terms,
                 after=after,
                 before=before,
+                include_chat=include_chat,
+                include_media=True,
+                query_vector=query_vector,
             )
         except ValueError as exc:
             span["error"] = str(exc)
@@ -332,11 +424,27 @@ async def search_code(
             "total_matched": getattr(searcher, "last_total_matched", len(hits)),
             "results": [_compact(h) for h in hits],
         }
+        if part in (None, config.IMAGE_PART):
+            coverage = conn.execute(
+                "SELECT f.language, COUNT(*), COUNT(v.hash) FROM files f JOIN nodes n ON n.file_id = f.id "
+                "LEFT JOIN node_parts p ON p.node_id = n.id AND p.part = ? "
+                "LEFT JOIN vec_cache v ON v.part = p.part AND v.hash = p.hash AND v.model = ? "
+                "WHERE (n.kind = 'file' AND f.language IN ('image', 'audio', 'video')) "
+                "OR n.kind = 'image_page' GROUP BY f.language",
+                (config.IMAGE_PART, config.IMAGE_EMBED_MODEL),
+            ).fetchall()
+            if coverage:
+                out["media_coverage"] = {
+                    language: {"indexed": total, "embedded": embedded}
+                    for language, total, embedded in coverage
+                }
+        if query_warning:
+            out["query_warning"] = query_warning
         if safe_offset:
             out["offset"] = safe_offset
         notes: list[str] = []
         if searcher.last_vector_error:
-            notes.append("keyword only: " + searcher.last_vector_error)
+            notes.append(searcher.last_vector_error)
             span["vec_err"] = searcher.last_vector_error
         if getattr(searcher, "last_rerank_error", None):
             notes.append("rerank fallback: " + str(searcher.last_rerank_error))
@@ -370,14 +478,18 @@ async def search_code(
         ]
         hits.sort(key=lambda hit: (-hit["score"], hit["index"], hit["file"], hit["id"]))
         start = max(0, offset)
-        return {
+        multi_out: dict = {
             "results": hits[start:start + limit],
             "total_matched": sum(result.get("total_matched", 0) for result in results.values()),
             "indexes": {
-                index_id: {k: v for k, v in results[index_id].items() if k in ("error", "note", "total_matched")}
+                index_id: {k: v for k, v in results[index_id].items()
+                           if k in ("error", "note", "total_matched", "media_coverage")}
                 for index_id in sorted(results)
             },
         }
+        if query_warning:
+            multi_out["query_warning"] = query_warning
+        return multi_out
 
     return await _call_index_async(
         "search_code",
@@ -396,8 +508,8 @@ async def search_code(
 _SEARCH_CODE_PARAM_DOCS = {
     "index": "Registered index alias or absolute repo path. Omit to search all registered indexes.",
     "query": (
-        "Short natural-language concept (2-7 words, e.g. 'how character fear triggers panic') or single symbol name. "
-        "NEVER stuff a bag of disconnected synonyms here (e.g. DO NOT pass 'habits quirks persona speech_pattern fears traumas'). "
+        "Natural grammatical English sentence or question on ONE focused topic (longer natural sentences work well with the embedder, e.g. 'What did Kyrie pack in her overnight bag for Jake's house?') or a single symbol name. "
+        "NEVER write a space-separated keyword list / noun pile here (e.g. DO NOT pass 'Kyrie sleepover night clothes underwear pajamas touch looking forward to' or 'habits quirks persona speech_pattern fears traumas'). "
         "Put lists of alternative keywords/identifiers in `should_terms` and required words in `must_terms` instead. "
         "May be empty ('') when using `must_terms` or `should_terms` alone."
     ),
@@ -737,6 +849,7 @@ async def refresh_index(
     force: bool = False,
     embed: bool = False,
     embed_limit: int | None = 500,
+    report_gaps: bool = False,
 ) -> dict:
     """Incrementally re-scan and update modified files for a required `index` (and optionally embed/pack)."""
 
@@ -766,7 +879,15 @@ async def refresh_index(
                     "removed": res.get("removed", 0),
                     "edges": res.get("edges", {}),
                     "problems": res.get("problems", [])[:20],
+                    "gaps": res.get("gaps", {}),
                 }
+                if report_gaps:
+                    from .gap_reporter import report
+
+                    try:
+                        out["gap_reports"] = report(out["gaps"])
+                    except (ImportError, OSError, ValueError) as exc:
+                        out["gap_report_error"] = str(exc)
                 if embed:
                     try:
                         embedder.preflight()

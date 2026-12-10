@@ -2341,3 +2341,81 @@ def test_indexer_resolve_emits_mentions_and_respects_explicit_links(tmp_path):
     finally:
         mcp_server.clear_caches()
         config.set_root(orig_root)
+
+
+def test_long_natural_sentences_vs_keyword_salad_guardrail(tmp_path):
+    """Natural long sentences pass cleanly with zero warning; keyword-salad noun piles trigger query_warning."""
+    from codesearch import mcp_server
+
+    # Pronoun/auxiliary stopwords keep long natural sentences focused on content tokens for FTS5
+    toks = query_tokens("What has Kyrie packed in her overnight bag for when she goes to Jake's house?")
+    assert "kyrie" in toks and "packed" in toks and "overnight" in toks and "bag" in toks
+    assert "she" not in toks and "has" not in toks and "her" not in toks
+
+    # Long natural sentences never trigger keyword-salad warnings
+    assert mcp_server._detect_keyword_salad(
+        "What is Kyrie wearing, what has she packed in her bag, and what is she looking forward to at Jake's house?",
+        should_terms=["pajamas", "sweater", "CVS"],
+    ) is None
+    assert mcp_server._detect_keyword_salad(
+        "How does character fear trigger panic and involuntary physical reactions in a dark room?"
+    ) is None
+
+    # Space-separated noun piles DO trigger the warning
+    w_pile = mcp_server._detect_keyword_salad(
+        "Kyrie sleepover night clothes underwear pajamas touch looking forward to",
+        should_terms=["pajamas", "sleep", "sweater", "bag"],
+    )
+    assert w_pile is not None and "keyword list" in w_pile
+
+    w_syn = mcp_server._detect_keyword_salad(
+        "habits quirks involuntary persona traits speech_pattern fears traumas"
+    )
+    assert w_syn is not None and "keyword list" in w_syn
+
+    # Duplicating multiple should_terms inside a multi-word query also warns
+    w_dup = mcp_server._detect_keyword_salad(
+        "Looking for Kyrie pajamas and sweater in her bag",
+        should_terms=["pajamas", "sweater", "bag"],
+    )
+    assert w_dup is not None and "repeats should_terms" in w_dup
+
+    # Live MCP search_code attaches query_warning on keyword salad and omits it on natural sentences
+    doc_dir = tmp_path / "story_guard"
+    doc_dir.mkdir()
+    (doc_dir / "kyrie.md").write_text(
+        "# Kyrie Overnight Bag\n\nKyrie packed flannel pajamas, a warm sweater, and her canvas overnight bag for Jake's house.\n",
+        encoding="utf-8",
+    )
+    conn = db.connect(doc_dir / ".codesearch" / "codesearch.db")
+    try:
+        indexer.index(conn, root=doc_dir)
+    finally:
+        conn.close()
+
+    orig_root = config.REPO_ROOT
+    mcp_server.clear_caches()
+    try:
+        idx = str(doc_dir)
+        good = _call_mcp(
+            mcp_server.search_code,
+            idx,
+            "What has Kyrie packed in her overnight bag for when she goes to Jake's house?",
+            should_terms=["pajamas", "sweater", "CVS"],
+            limit=5,
+        )
+        assert "query_warning" not in good
+        assert any(h["file"] == "kyrie.md" for h in good["results"])
+
+        bad = _call_mcp(
+            mcp_server.search_code,
+            idx,
+            "Kyrie sleepover night clothes underwear pajamas touch looking forward to",
+            should_terms=["pajamas", "sweater", "bag"],
+            limit=5,
+        )
+        assert "query_warning" in bad
+    finally:
+        mcp_server.clear_caches()
+        config.set_root(orig_root)
+

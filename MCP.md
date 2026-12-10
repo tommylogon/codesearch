@@ -89,7 +89,7 @@ By default, `search_code` searches all registered indexes, including registered 
 
 **Parameters:**
 - `index` *(string, optional)*: Registered index alias (from `list_indexes`) or indexed repository directory path. Omit to search across all registered indexes.
-- `query` *(string, optional, default: "")*: Short natural-language concept (2-7 words) or single symbol name. Do not stuff a bag of disconnected synonyms into `query` (put alternative terms in `should_terms` and required terms in `must_terms`). May be empty (`""`) when using `must_terms` or `should_terms` alone.
+- `query` *(string, optional, default: "")*: Natural grammatical English sentence or question about one focused topic (longer natural sentences work well with the embedder) or a single symbol name. Do not stuff a space-separated keyword list / noun pile into `query` (put alternative terms in `should_terms` and required terms in `must_terms`; keyword-salad queries trigger a non-blocking `query_warning`). May be empty (`""`) when using `must_terms` or `should_terms` alone.
 - `must_terms` *(string[], optional)*: Explicit `AND` list: every term must appear in keyword matches.
 - `should_terms` *(string[], optional)*: Explicit `OR` list: any term boosts keyword matches (use this for synonym bags and candidate identifier lists).
 - `not_terms` *(string[], optional)*: Explicit `NOT` list: excludes terms from both keyword and semantic results.

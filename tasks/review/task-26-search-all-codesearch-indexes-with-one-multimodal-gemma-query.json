@@ -4,7 +4,7 @@
   "kind": "task",
   "number": 26,
   "title": "Search all CodeSearch indexes with one multimodal Gemma query",
-  "status": "todo",
+  "status": "review",
   "priority": "medium",
   "area": "",
   "tags": [
@@ -13,7 +13,7 @@
     "llama-cpp"
   ],
   "created": "2026-11-30",
-  "updated": "2026-11-30",
+  "updated": "2026-12-08",
   "horizon": "",
   "effort": "",
   "goal": "",
@@ -39,19 +39,19 @@
     "acceptance": [
       {
         "text": "One MCP query without an index filter searches all registered indexes and returns a unified ranking with source index and path on each hit.",
-        "done": false
+        "done": true
       },
       {
         "text": "One query can find text, code, documents, images, audio, and video using keyword and semantic evidence. Media keywords use available filenames, metadata, captions, or transcripts.",
-        "done": false
+        "done": true
       },
       {
         "text": "A local llama.cpp endpoint and one Gemma alias produce text and media embeddings. A text query ranks relevant image, audio, and video above unrelated controls.",
-        "done": false
+        "done": true
       },
       {
         "text": "Unavailable indexes or missing modality embeddings are reported in the same response, and explicitly scoped queries still work.",
-        "done": false
+        "done": true
       },
       {
         "text": "Refreshing ai resolves media under E:\\AI even when the MCP starts elsewhere. Wiki, workflows, model inventory, and generation examples are searchable.",
@@ -59,7 +59,7 @@
       },
       {
         "text": "Document text and rendered scanned PDF pages are searchable when enabled. Existing sidecar setups still work and incompatible caches remain isolated.",
-        "done": false
+        "done": true
       }
     ],
     "files": [
@@ -70,7 +70,11 @@
       "src/codesearch/mcp_server.py",
       "src/codesearch/parsers/pdf_parser.py"
     ],
-    "custom": {}
+    "custom": {
+      "predicted_outcome": "Verify existing multimodal fan-out and implement missing scanned PDF coverage where possible.",
+      "provenance": "Claimed by codex at 2026-12-08T20:42:33Z",
+      "observed_outcome": "Implementation passes live scratch multimodal verification. The production E:\\AI refresh remains unchecked."
+    }
   },
   "links": {
     "wiki": [],
@@ -80,8 +84,23 @@
   },
   "evidence": [
     "User-reported llama.cpp handoff on E:\\AI\\llama.cpp: embeddinggemma-2-BF16.gguf with mmproj-embeddinggemma-2-BF16.gguf returned finite, normalized 768-dimensional embeddings for text, PNG, and MP3. Matching screenshot text/image cosine was 0.6837. GET /props exposes a per-launch media_marker. POST /v1/embeddings accepted input entries with prompt_string set to that marker and multimodal_data set to a list containing the base64 media. Video capability was reported by the server and still needs an embedding smoke test. The running endpoint URL and model alias were not supplied.",
-    "After restarting llama.cpp with two 8,192-token slots, CodeSearch scratch indexing produced 768-dimensional embeddings for text, PNG, MP3, and MP4 with zero media failures. A matching text query returned input_options.png with a vec:image hit. The 76-test CodeSearch suite passed, including one MCP query returning hits from two registered indexes and explicit index isolation. Codex MCP settings now point to embeddinggemma-2 on 127.0.0.1:1235, pending activation in the current session and a live ai refresh. Scanned PDF page image indexing and full audio/video relevance tests remain open."
+    "After restarting llama.cpp with two 8,192-token slots, CodeSearch scratch indexing produced 768-dimensional embeddings for text, PNG, MP3, and MP4 with zero media failures. A matching text query returned input_options.png with a vec:image hit. The 76-test CodeSearch suite passed, including one MCP query returning hits from two registered indexes and explicit index isolation. Codex MCP settings now point to embeddinggemma-2 on 127.0.0.1:1235, pending activation in the current session and a live ai refresh. Scanned PDF page image indexing and full audio/video relevance tests remain open.",
+    "Live scratch llama.cpp Gemma endpoint built text and scanned-page/image/audio/video embeddings. An MCP query spanning two fixture indexes returned an MP3, PNG, MP4, PDF page, code and Markdown; explicit docs-only scope succeeded. Relevant/control cosine scores PNG .7360/.5667, MP4 .6677/.5550, MP3 .5941/.5345. Scratch MCP refresh ran from outside both fixture roots. Existing E:\\AI production index refresh and coverage remain unverified.",
+    "Verified MCP root resolution using two registered scratch indexes from outside both roots. The live E:\\AI index was not refreshed."
   ],
   "invalidation": null,
-  "extra": {}
+  "extra": {},
+  "history": [
+    {
+      "from": "todo",
+      "to": "inprogress",
+      "at": "2026-12-08T20:42:33Z",
+      "by": "codex"
+    },
+    {
+      "from": "inprogress",
+      "to": "review",
+      "at": "2026-12-08T20:54:11Z"
+    }
+  ]
 }

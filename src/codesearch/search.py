@@ -34,9 +34,12 @@ _log = diag.get_logger("search")
 _DEFAULT_EMBED_MODEL = config.EMBED_MODEL
 
 STOPWORDS = {
-    "a", "an", "the", "of", "to", "in", "on", "for", "and", "or", "is", "are", "was", "were",
-    "be", "how", "what", "where", "when", "which", "who", "why", "do", "does", "did", "it",
-    "this", "that", "with", "by", "from", "as", "at", "i", "me", "my", "we", "can", "there",
+    "a", "an", "the", "of", "to", "in", "on", "for", "and", "or", "but", "is", "are", "was", "were",
+    "be", "been", "being", "how", "what", "where", "when", "which", "who", "why", "do", "does", "did",
+    "has", "have", "had", "will", "would", "could", "should", "can", "it", "its", "this", "that",
+    "with", "by", "from", "as", "at", "about", "into", "onto", "than", "then", "just", "very", "also",
+    "i", "me", "my", "we", "our", "you", "your", "she", "her", "he", "him", "his", "they", "them", "their",
+    "there",
 }
 
 # --part narrows which FTS columns and which nodes a part speaks for.
@@ -48,9 +51,10 @@ PART_FTS_COLUMNS = {
 }
 PART_KINDS = {
     "filename": ("file",),
-    "image": ("file",),
+    "image": ("file", "image_page"),
     "function": ("function", "method", "class", "block"),
 }
+_EXCLUDE_CONVERSATIONS = "__exclude_conversations__"
 
 
 def _path_like_pattern(raw: str) -> str:
@@ -357,10 +361,16 @@ class Searcher:
     def _filters(sql, params, kinds, languages, path_prefix, part,
                  after_ts: float | None = None, before_ts: float | None = None,
                  not_paths: list[str] | None = None):
-        eff_kinds = tuple(kinds) if kinds else None
+        exclude_conversations = kinds == (_EXCLUDE_CONVERSATIONS,)
+        if exclude_conversations:
+            sql += " AND n.kind != ?"
+            params.append(config.CONVERSATION_KIND)
+        eff_kinds = tuple(kinds) if kinds and not exclude_conversations else None
         if part in PART_KINDS:
             allowed = PART_KINDS[part]
             eff_kinds = tuple(k for k in eff_kinds if k in allowed) if eff_kinds else allowed
+            if not eff_kinds:
+                return sql + " AND 0", params
         if eff_kinds:
             sql += " AND n.kind IN (%s)" % ",".join("?" * len(eff_kinds))
             params += list(eff_kinds)
@@ -458,6 +468,7 @@ class Searcher:
         parts: tuple[str, ...],
         limit: int,
         stats_out: dict | None = None,
+        query_vector=None,
     ) -> dict[str, list[tuple[int, float]]]:
         self.last_vector_error = None
         t_avail = time.perf_counter()
@@ -469,13 +480,17 @@ class Searcher:
             self.last_vector_error = "no vectors built (run: codesearch embed)"
             return {}
         result: dict[str, list[tuple[int, float]]] = {}
+        errors = []
         try:
             # Query the embedder(s) BEFORE materializing numpy vector matrices so an
             # unreachable server falls back to keyword search in ~1-2s without loading RAM.
             img_qvec = None
             if config.IMAGE_PART in avail:
                 t_img = time.perf_counter()
-                img_qvec = image_query(query)
+                try:
+                    img_qvec = query_vector("image", config.IMAGE_EMBED_MODEL, query) if query_vector else image_query(query)
+                except Exception as exc:
+                    errors.append(f"media embeddings unavailable: {exc}")
                 if stats_out is not None:
                     stats_out["image_query_ms"] = round((time.perf_counter() - t_img) * 1000.0, 2)
             text_parts = [p for p in avail if p != config.IMAGE_PART]
@@ -483,15 +498,23 @@ class Searcher:
             if text_parts:
                 t_eq = time.perf_counter()
                 active_model = self._active_text_model()
-                if active_model == config.EMBED_MODEL:
-                    txt_qvec = embed_query(query)
-                else:
-                    try:
-                        txt_qvec = embed_query(query, model=active_model)
-                    except TypeError:
+                try:
+                    if query_vector:
+                        txt_qvec = query_vector("text", active_model, query)
+                    elif active_model == config.EMBED_MODEL:
                         txt_qvec = embed_query(query)
+                    else:
+                        try:
+                            txt_qvec = embed_query(query, model=active_model)
+                        except TypeError:
+                            txt_qvec = embed_query(query)
+                except Exception as exc:
+                    errors.append(f"text embeddings unavailable: {exc}")
                 if stats_out is not None:
                     stats_out["embed_query_ms"] = round((time.perf_counter() - t_eq) * 1000.0, 2)
+            if img_qvec is None and txt_qvec is None:
+                self.last_vector_error = "; ".join(errors) or "no query vectors returned"
+                return {}
             vi = self._part_vectors(avail, stats_out=stats_out)
             if not vi.available():
                 if getattr(vi, "missing_packs", None):
@@ -522,6 +545,8 @@ class Searcher:
             self.last_vector_error = f"embedding endpoint unavailable: {exc}"
             _log.warning("SEMANTIC_FALLBACK q=%r err=%s", query[:80], exc)
             return {}
+        if errors:
+            self.last_vector_error = "; ".join(errors)
         return result
 
     # ------------------------------------------------------------ fusion
@@ -561,8 +586,11 @@ class Searcher:
                semantic: bool = True, keyword: bool = True, rerank: bool | None = None,
                must_terms: list[str] | None = None, should_terms: list[str] | None = None,
                not_terms: list[str] | None = None,
-               after: str | int | float | None = None, before: str | int | float | None = None) -> list[dict]:
+               after: str | int | float | None = None, before: str | int | float | None = None,
+               include_chat: bool = True, include_media: bool = False, query_vector=None) -> list[dict]:
         search_t0 = time.perf_counter()
+        if not kinds and not include_chat:
+            kinds = (_EXCLUDE_CONVERSATIONS,)
         self.last_rerank_error = None
         query = (query or "").strip()
         must_clean = [t.strip() for t in (must_terms or []) if str(t).strip()]
@@ -621,7 +649,7 @@ class Searcher:
             # and strict AND yielded fewer than `limit` hits.
             if match_all and not strict and not must_clean and len(tokens) >= 4 and len(ranked) < limit:
                 cols = PART_FTS_COLUMNS.get(part) if part else None
-                quorum_min = max(2, math.ceil(len(tokens) * 0.5))
+                quorum_min = max(2, math.ceil(min(len(tokens), 8) * 0.5))
                 quorum_expr = build_quorum_fts_expression(
                     tokens,
                     quorum_min,
@@ -657,9 +685,10 @@ class Searcher:
             timings["kw_ms"] = round((time.perf_counter() - t_kw) * 1000.0, 2)
             timings["kw_hits"] = len(ranked)
         if semantic and not (strict and keyword and len(kw_ids) == 0):
-            parts = (part,) if part else config.PARTS
+            parts = (part,) if part else (config.ALL_PARTS if include_media else config.PARTS)
             sem_timings: dict[str, object] = {}
-            sem = self.semantic(sem_query, parts, config.CANDIDATES, stats_out=sem_timings)
+            vector_options = {"query_vector": query_vector} if query_vector else {}
+            sem = self.semantic(sem_query, parts, config.CANDIDATES, stats_out=sem_timings, **vector_options)
             timings.update(sem_timings)
             t_allow = time.perf_counter()
             raw_ids = set().union(*[{i for i, _ in v} for v in sem.values()]) if sem else set()

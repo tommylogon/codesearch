@@ -97,6 +97,19 @@ codesearch refs UserSession
 codesearch outline src/server.py
 ```
 
+Use `codesearch outline PATH --parts` to see which vector parts a node supplies.
+Use `codesearch search QUERY --kind conversation` to search only imported chat turns,
+or add `--include-chat` to include them alongside code and documents.
+
+`codesearch interpret --path notes.txt --model MODEL` creates a validated sidecar using
+`CODESEARCH_LLM_ENDPOINT` (defaults to local LM Studio at `http://127.0.0.1:1234/v1`).
+Indexing adds valid sidecar sections alongside the original text. Run `codesearch index
+--report-gaps` to file deduplicated format-gap tasks via the local Taskweave installation.
+
+Run `codesearch bench --models MODEL --queries tests/fixtures/embedding-eval.json`
+to write JSON and Markdown reports. Set `CODESEARCH_PDF_PAGE_IMAGES=1` and have Poppler's
+`pdftoppm` on PATH to embed scanned PDF pages. Re-index existing PDFs to add page nodes.
+
 ### 4. Launch the Web UI (Instant Start + Background Indexing)
 
 ```bash
