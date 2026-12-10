@@ -32,7 +32,7 @@ Add to your tool's MCP configuration file (e.g. `claude_desktop_config.json`, `.
 ```
 
 ### Multi-Workspace Setup
-Call `list_indexes()` first to inspect registered aliases and paths. `search_code` accepts an optional `index` (omit it to search across all registered indexes, which is useful when a repo imports a sibling package from another workspace). All other index-scoped tools (`find_references`, `code_neighbors`, `file_outline`, `get_code`, `render_code_graph`, `codesearch_stats`, `refresh_index`, and memory vault tools) require an explicit `index` parameter.
+Call `list_indexes()` first to inspect registered aliases and paths. `search_code` and `refresh_index` accept an optional `index` (omit it to search or refresh across all registered indexes). All other index-scoped tools (`find_references`, `code_neighbors`, `file_outline`, `get_code`, `render_code_graph`, `codesearch_stats`, and memory vault tools) require an explicit `index` parameter.
 
 Register workspaces persistently via CLI or pass them in `CODESEARCH_INDEXES` (`name=path;name2=path2` or JSON) or `--index name=path`:
 

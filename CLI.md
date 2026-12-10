@@ -31,10 +31,11 @@ Incrementally scan, hash, parse changed files, resolve graph edges, and optional
 A `.codesearchignore` file at the index root applies Git-style ignore rules to index refreshes. For example, `/vendor/` skips a root-level dependency tree. Git's own ignore files have no effect on CodeSearch, so generated media can remain searchable.
 
 ```powershell
-codesearch.bat -r F:\AI\codesearch index [--force] [--embed | --no-embed] [--embed-limit N] [--images]
+codesearch.bat -r F:\AI\codesearch index [--all] [--force] [--embed | --no-embed] [--embed-limit N] [--images]
 ```
 
 Key flags:
+- `--all`: Refresh and index all registered indexes from the local registry (deduplicated by resolved path; launches `--llama` once for the batch).
 - `--force`: Re-parse every file regardless of `mtime` / content hash.
 - `--embed` / `--no-embed`: Run text embedding after indexing (default: on).
 - `--embed-limit N`: Embed at most `N` new texts.

@@ -309,6 +309,8 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--include-chat", action="store_true", help="include conversation turns in unscoped searches")
 
     i = sub.add_parser("index", help="scan the repo, update the graph, then embed new text")
+    i.add_argument("--all", action="store_true",
+                   help="refresh and index all registered indexes from the registry")
     i.add_argument("--force", action="store_true", help="re-parse every file")
     i.add_argument("--interpret", action="store_true", help="interpret text files using a local LLM")
     i.add_argument("--interpret-model", default=os.environ.get("CODESEARCH_LLM_MODEL"))
@@ -405,7 +407,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "registry":
         return cmd_registry(args)
     interpretation_errors = []
-    if args.cmd == "interpret" or (args.cmd == "index" and args.interpret):
+    if args.cmd == "interpret" or (args.cmd == "index" and args.interpret and not args.all):
         from codesearch import interpreter
 
         model = args.model if args.cmd == "interpret" else args.interpret_model
@@ -522,6 +524,111 @@ def main(argv: list[str] | None = None) -> int:
     cli_log_dir = Path(args.db).expanduser().resolve().parent if args.db else config.DATA_DIR
     cli_log = diag.configure("cli", log_dir=cli_log_dir)
     cli_log.debug("CLI_START cmd=%s root=%s db=%s", args.cmd, config.REPO_ROOT, args.db or config.DB_PATH)
+
+    if args.cmd == "index" and args.all:
+        if args.db:
+            print("--all cannot be combined with --db.", file=sys.stderr)
+            return 2
+        from codesearch import registry
+        entries = registry.all_entries()
+        unique_entries = []
+        seen_paths: set[str] = set()
+        for entry in sorted(entries.values(), key=lambda item: item.id):
+            norm = os.path.normcase(str(entry.path.resolve()))
+            if norm in seen_paths:
+                continue
+            seen_paths.add(norm)
+            unique_entries.append(entry)
+        if not unique_entries:
+            print("No registered indexes found. Run `codesearch registry add <path>` or `codesearch registry scan` first.", file=sys.stderr)
+            return 1
+
+        def progress(msg: str) -> None:
+            print(msg, flush=True)
+
+        results: list[dict] = []
+        failed = 0
+        want_embed = bool(args.embed or args.images)
+        embed_ctx = _embed_runtime() if want_embed else nullcontext()
+        with embed_ctx:
+            text_embed_ok = False
+            image_embed_ok = False
+            if args.embed:
+                try:
+                    embedder.preflight()
+                    text_embed_ok = True
+                except RuntimeError as exc:
+                    print("text embedding skipped:", exc, file=sys.stderr, flush=True)
+            if args.images:
+                try:
+                    embedder.preflight_images()
+                    image_embed_ok = True
+                except RuntimeError as exc:
+                    print("image embedding skipped:", exc, file=sys.stderr, flush=True)
+
+            for idx_num, entry in enumerate(unique_entries, 1):
+                print(f"[{idx_num}/{len(unique_entries)}] Indexing {entry.id} ({entry.path})", flush=True)
+                if not entry.path.is_dir():
+                    err = f"directory not found: {entry.path}"
+                    print(f"  skipped: {err}", file=sys.stderr, flush=True)
+                    results.append({"index": entry.id, "path": str(entry.path), "error": err})
+                    failed += 1
+                    continue
+                entry_conn = None
+                try:
+                    entry_interp_errors: list[str] = []
+                    if args.interpret:
+                        from codesearch import interpreter
+                        if not args.interpret_model:
+                            raise ValueError("Specify --interpret-model or set CODESEARCH_LLM_MODEL.")
+                        files, _ = indexer.scan(entry.path)
+                        for file_entry in files:
+                            if not file_entry["rel"].lower().endswith(".txt"):
+                                continue
+                            try:
+                                source = indexer._read(file_entry["path"])
+                                if source is None:
+                                    raise ValueError("source is unreadable or binary")
+                                print(interpreter.interpret(entry.path, file_entry["rel"], source, args.interpret_model), flush=True)
+                            except (OSError, ValueError) as exc:
+                                entry_interp_errors.append(f"{file_entry['rel']}: {exc}")
+                    entry.db_path.parent.mkdir(parents=True, exist_ok=True)
+                    entry_conn = db.connect(entry.db_path)
+                    res = indexer.index(entry_conn, root=entry.path, force=args.force, progress=progress)
+                    res["problems"].extend(entry_interp_errors)
+                    if args.report_gaps:
+                        from codesearch import gap_reporter
+                        for error in entry_interp_errors:
+                            rel, _, _ = error.partition(": ")
+                            gap_reporter.add_gap(res["gaps"], rel, "interpretation failure")
+                        res["gap_reports"] = gap_reporter.report(res["gaps"])
+                    summary = {"index": entry.id, "path": str(entry.path), **{k: v for k, v in res.items() if k != "problems"}}
+                    for prob in res["problems"]:
+                        print(f"  parse problem ({entry.id}):", prob)
+                    if text_embed_ok or image_embed_ok:
+                        summary["embed"] = embedder.build(
+                            entry_conn,
+                            progress=progress,
+                            limit=args.embed_limit,
+                            images=image_embed_ok,
+                            root=entry.path,
+                        )
+                    results.append(summary)
+                except Exception as exc:
+                    print(f"  error indexing {entry.id}: {exc}", file=sys.stderr, flush=True)
+                    results.append({"index": entry.id, "path": str(entry.path), "error": str(exc)})
+                    failed += 1
+                finally:
+                    if entry_conn is not None:
+                        entry_conn.close()
+        print(json.dumps({
+            "all": True,
+            "total": len(unique_entries),
+            "refreshed": len(unique_entries) - failed,
+            "failed": failed,
+            "results": results,
+        }), flush=True)
+        return 1 if failed else 0
 
     conn = db.connect(args.db)
     try:

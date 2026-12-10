@@ -74,7 +74,7 @@ MCP_INSTRUCTIONS = """\
 Multi-index hybrid keyword (SQLite FTS5) + 4-part semantic vector search and relational graph server.
 
 CRITICAL RULES (READ BEFORE CALLING `search_code`):
-0. Omit `index` on `search_code` to search all registered indexes. Pass an index alias or repo path to scope a search or use graph, outline, code, refresh, and stats tools.
+0. Omit `index` on `search_code` or `refresh_index` to operate on all registered indexes. Pass an index alias or repo path to scope a search/refresh or use graph, outline, code, and stats tools.
 1. WRITE `query` AS A NATURAL GRAMMATICAL SENTENCE OR QUESTION (NOT A KEYWORD LIST)!
    - WRONG (space-separated noun pile / synonym bag):
      `search_code(index="viwo", query="habits quirks involuntary persona traits speech_pattern fears traumas")`
@@ -843,75 +843,159 @@ async def render_code_graph(
     )
 
 
-@mcp.tool()
-async def refresh_index(
-    index: str,
+def _refresh_one_entry(
+    entry: registry.IndexEntry,
+    *,
     force: bool = False,
     embed: bool = False,
     embed_limit: int | None = 500,
     report_gaps: bool = False,
 ) -> dict:
-    """Incrementally re-scan and update modified files for a required `index` (and optionally embed/pack)."""
+    """Incrementally refresh one registered index entry (and optionally embed/pack)."""
+    t0 = time.perf_counter()
+    if not entry.path.is_dir():
+        return {
+            "index": entry.id,
+            "repo_root": str(entry.path),
+            "error": f"directory not found: {entry.path}",
+            "seconds": round(time.perf_counter() - t0, 3),
+        }
+    entry.db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = db.connect(entry.db_path)
+    try:
+        log = _ensure_log()
+
+        def progress(message: str) -> None:
+            log.debug("REFRESH index=%s %s", entry.id, message)
+
+        res = indexer.index(conn, root=entry.path, force=force, progress=progress)
+        out: dict = {
+            "index": entry.id,
+            "repo_root": str(entry.path),
+            "files": res.get("files", 0),
+            "changed": res.get("changed", 0),
+            "unchanged": res.get("unchanged", 0),
+            "removed": res.get("removed", 0),
+            "edges": res.get("edges", {}),
+            "problems": res.get("problems", [])[:20],
+            "gaps": res.get("gaps", {}),
+        }
+        if report_gaps:
+            from .gap_reporter import report
+
+            try:
+                out["gap_reports"] = report(out["gaps"])
+            except (ImportError, OSError, ValueError) as exc:
+                out["gap_report_error"] = str(exc)
+        if embed:
+            try:
+                embedder.preflight()
+                emb_res = embedder.build(conn, progress=progress, limit=embed_limit, root=entry.path)
+                out["embed"] = emb_res
+                try:
+                    out["pack"] = embedder.pack_vectors(conn)
+                except Exception as pack_exc:
+                    out["pack_error"] = str(pack_exc)
+            except Exception as emb_exc:
+                out["embed_skipped"] = str(emb_exc)
+        cache_key = str(entry.path).lower()
+        with _caches_lock:
+            vcache = _vector_caches.get(cache_key)
+            vlock = _vector_locks.get(cache_key)
+            if vcache is not None and vlock is not None:
+                with vlock:
+                    vcache.clear()
+        out["seconds"] = round(time.perf_counter() - t0, 3)
+        return out
+    finally:
+        conn.close()
+
+
+@mcp.tool()
+async def refresh_index(
+    index: str | None = None,
+    force: bool = False,
+    embed: bool = False,
+    embed_limit: int | None = 500,
+    report_gaps: bool = False,
+) -> dict:
+    """Incrementally re-scan and update modified files for one `index`, or all registered indexes when `index` is omitted (and optionally embed/pack)."""
 
     def _run() -> dict:
-        with _trace_tool("refresh_index", index=index, force=force, embed=embed) as span:
-            try:
-                entry = registry.resolve_index(index, extra_specs=_CLI_INDEX_SPECS)
-            except registry.IndexResolutionError as exc:
-                span["error"] = "index_resolve"
-                return _index_error_payload(exc, getattr(exc, "available", None))
-            t0 = time.perf_counter()
-            entry.db_path.parent.mkdir(parents=True, exist_ok=True)
-            conn = db.connect(entry.db_path)
-            try:
-                log = _ensure_log()
-
-                def progress(message: str) -> None:
-                    log.debug("REFRESH index=%s %s", entry.id, message)
-
-                res = indexer.index(conn, root=entry.path, force=force, progress=progress)
-                out: dict = {
-                    "index": entry.id,
-                    "repo_root": str(entry.path),
-                    "files": res.get("files", 0),
-                    "changed": res.get("changed", 0),
-                    "unchanged": res.get("unchanged", 0),
-                    "removed": res.get("removed", 0),
-                    "edges": res.get("edges", {}),
-                    "problems": res.get("problems", [])[:20],
-                    "gaps": res.get("gaps", {}),
-                }
-                if report_gaps:
-                    from .gap_reporter import report
-
-                    try:
-                        out["gap_reports"] = report(out["gaps"])
-                    except (ImportError, OSError, ValueError) as exc:
-                        out["gap_report_error"] = str(exc)
-                if embed:
-                    try:
-                        embedder.preflight()
-                        emb_res = embedder.build(conn, progress=progress, limit=embed_limit, root=entry.path)
-                        out["embed"] = emb_res
-                        try:
-                            out["pack"] = embedder.pack_vectors(conn)
-                        except Exception as pack_exc:
-                            out["pack_error"] = str(pack_exc)
-                    except Exception as emb_exc:
-                        out["embed_skipped"] = str(emb_exc)
-                cache_key = str(entry.path).lower()
-                with _caches_lock:
-                    vcache = _vector_caches.get(cache_key)
-                    vlock = _vector_locks.get(cache_key)
-                    if vcache is not None and vlock is not None:
-                        with vlock:
-                            vcache.clear()
-                out["seconds"] = round(time.perf_counter() - t0, 3)
-                span["changed"] = out["changed"]
-                span["removed"] = out["removed"]
+        with _trace_tool("refresh_index", index=index or "<all>", force=force, embed=embed) as span:
+            if index is not None and str(index).strip():
+                try:
+                    entry = registry.resolve_index(index, extra_specs=_CLI_INDEX_SPECS)
+                except registry.IndexResolutionError as exc:
+                    span["error"] = "index_resolve"
+                    return _index_error_payload(exc, getattr(exc, "available", None))
+                out = _refresh_one_entry(
+                    entry,
+                    force=force,
+                    embed=embed,
+                    embed_limit=embed_limit,
+                    report_gaps=report_gaps,
+                )
+                span["changed"] = out.get("changed", 0)
+                span["removed"] = out.get("removed", 0)
                 return out
-            finally:
-                conn.close()
+
+            t0 = time.perf_counter()
+            entries = registry.all_entries(extra_specs=_CLI_INDEX_SPECS)
+            unique_entries: list[registry.IndexEntry] = []
+            seen_paths: set[str] = set()
+            for entry in sorted(entries.values(), key=lambda item: item.id):
+                norm = os.path.normcase(str(entry.path.resolve()))
+                if norm in seen_paths:
+                    continue
+                seen_paths.add(norm)
+                unique_entries.append(entry)
+            if not unique_entries:
+                span["error"] = "no_indexes"
+                return {
+                    "all": True,
+                    "count": 0,
+                    "refreshed": 0,
+                    "failed": 0,
+                    "error": "No registered indexes found.",
+                    "results": [],
+                }
+            results: list[dict] = []
+            for entry in unique_entries:
+                try:
+                    results.append(
+                        _refresh_one_entry(
+                            entry,
+                            force=force,
+                            embed=embed,
+                            embed_limit=embed_limit,
+                            report_gaps=report_gaps,
+                        )
+                    )
+                except Exception as exc:
+                    results.append({
+                        "index": entry.id,
+                        "repo_root": str(entry.path),
+                        "error": str(exc),
+                    })
+            failed = sum(1 for r in results if "error" in r)
+            total_changed = sum(int(r.get("changed", 0)) for r in results)
+            total_removed = sum(int(r.get("removed", 0)) for r in results)
+            span["count"] = len(results)
+            span["changed"] = total_changed
+            span["removed"] = total_removed
+            if failed:
+                span["failed"] = failed
+            return {
+                "all": True,
+                "count": len(results),
+                "refreshed": len(results) - failed,
+                "failed": failed,
+                "total_changed": total_changed,
+                "total_removed": total_removed,
+                "seconds": round(time.perf_counter() - t0, 3),
+                "results": results,
+            }
 
     return await anyio.to_thread.run_sync(_run, limiter=_INDEX_LIMITER)
 
